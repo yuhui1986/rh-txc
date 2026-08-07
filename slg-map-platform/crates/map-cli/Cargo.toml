@@ -1,0 +1,10 @@
+[package]
+name = "map-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+map-core = { path = "../map-core" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true

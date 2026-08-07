@@ -1,0 +1,15 @@
+/target
+node_modules
+dist
+*.bin
+.DS_Store
+.idea/
+
+# M4: wasm-pack 输出(设计 §10.8)
+apps/client/src/wasm/pkg/
+
+# 本地构建/调试产物
+.pnpm-store/
+clippy_out.txt
+test_out.txt
+/scripts/zig-cc.pdb

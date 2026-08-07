@@ -1,0 +1,26 @@
+[package]
+name = "server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# M5-T2:复用 map-core A*(wasm 模块内 find_path_region 为纯 Rust 核心,
+# 原生构建需开启 wasm feature;M4 已验证原生编译可行)。
+map-core = { path = "../map-core", features = ["wasm"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# M5 白名单(§2.1)。
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+rusqlite = { version = "0.32", features = ["bundled"] }
+# M5-T3:WebSocket 服务端(§2.1 白名单)。
+tokio-tungstenite = "0.24"
+tungstenite = "0.24"
+# futures-util 本就是 tokio-tungstenite 的既有依赖(已在依赖图中);
+# 显式声明只为使用 StreamExt/SinkExt trait(split/send/next),不引入新第三方代码。
+futures-util = "0.3"
+
+[dev-dependencies]
+tempfile.workspace = true

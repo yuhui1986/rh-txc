@@ -1,0 +1,14 @@
+﻿# M4-T0: wasm32-unknown-unknown 目标的 C 工具链(zstd-sys 需要编译 C 代码)。
+# 使用 Zig(D:\AI\zig-x86_64-windows-0.16.0,联网下载)作为 C 编译器与归档器。
+#
+# scripts/zig-cc.exe 为 cc-rs -> zig cc 的参数适配 shim(源码 zig-cc-shim/zig-cc-shim.rs):
+# cc-rs(cc crate 1.4.0)对 Clang 家族无条件追加 --target=wasm32-unknown-unknown,
+# zig 不识别该 triple(需 wasm32-freestanding),shim 负责改写。
+# 不能用 .cmd wrapper:cmd 批处理按 = 拆参数,会破坏 -DXXX=0 等编译参数。
+# cc-rs 按 CC_<target>/AR_<target> 环境变量读取(见 cc crate 1.4.0 env_tool)。
+
+[env]
+CC_wasm32_unknown_unknown = "D:/AI/apps/workspace/rh-txc/rh-txc/slg-map-platform/scripts/zig-cc.exe"
+AR_wasm32_unknown_unknown = "D:/AI/apps/workspace/rh-txc/rh-txc/slg-map-platform/scripts/zig-ar.cmd"
+RANLIB_wasm32_unknown_unknown = "D:/AI/apps/workspace/rh-txc/rh-txc/slg-map-platform/scripts/zig-ranlib.cmd"
+ZIG_GLOBAL_CACHE_DIR = { value = "target/zig-global-cache", relative = true }
