@@ -1,4 +1,4 @@
-// 二进制帧协议(M4 §5)。帧格式:[type:u8][payload_length:u16 LE][payload]。
+﻿// 二进制帧协议(M4 §5)。帧格式:[type:u8][payload_length:u16 LE][payload]。
 // WebSocket 二进制帧用 ArrayBuffer(§10.3);ChunkData payload = map-core chunk
 // 二进制(§5.2),EntityData payload = JSON Entity 数组(UTF-8)。
 
@@ -7,11 +7,13 @@ export const MSG = {
   Connect: 0x01,
   RequestChunk: 0x02,
   MoveCommand: 0x03,
+  AttackCity: 0x05,
   MapInfo: 0x10,
   ChunkData: 0x11,
   MoveResult: 0x12,
   ChunkUpdate: 0x13,
   EntityData: 0x14,
+  CityCaptureResult: 0x15,
   Ping: 0xfe,
   Pong: 0xff,
 } as const;
@@ -59,6 +61,18 @@ export function encodeMoveCommand(targetX: number, targetY: number): Uint8Array 
   return out;
 }
 
+/** 攻城命令 C→S(M7):x u16 LE, y u16 LE, attack_power u32 LE。 */
+export function encodeAttackCity(x: number, y: number, attackPower: number): Uint8Array {
+  const out = new Uint8Array(3 + 8);
+  const dv = new DataView(out.buffer);
+  out[0] = MSG.AttackCity;
+  dv.setUint16(1, 8, true);
+  dv.setUint16(3, x, true);
+  dv.setUint16(5, y, true);
+  dv.setUint32(7, attackPower >>> 0, true);
+  return out;
+}
+
 /** Ping C→S:timestamp u64 LE。 */
 export function encodePing(timestampMs: number): Uint8Array {
   const out = new Uint8Array(3 + 8);
@@ -75,30 +89,65 @@ export interface MapInfoPayload {
   height: number;
   chunksX: number;
   chunksY: number;
+  /** M6: faction summaries. */
+  factions: FactionSummaryPayload[];
+}
+
+/** M6: faction summary (parsed from MapInfo). */
+export interface FactionSummaryPayload {
+  id: number;
+  name: string;
+  color: [number, number, number];
 }
 
 /** 编码 MapInfo(模拟器/测试用)。 */
 export function encodeMapInfo(info: MapInfoPayload): Uint8Array {
-  const out = new Uint8Array(3 + 8);
+  let factionsSize = 2;
+  for (const f of info.factions) {
+    factionsSize += 7 + new TextEncoder().encode(f.name).length;
+  }
+  const out = new Uint8Array(3 + 8 + factionsSize);
   const dv = new DataView(out.buffer);
   out[0] = MSG.MapInfo;
-  dv.setUint16(1, 8, true);
+  dv.setUint16(1, 8 + factionsSize, true);
   dv.setUint16(3, info.width, true);
   dv.setUint16(5, info.height, true);
   dv.setUint16(7, info.chunksX, true);
   dv.setUint16(9, info.chunksY, true);
+  let off = 11;
+  dv.setUint16(off, info.factions.length, true);
+  off += 2;
+  for (const f of info.factions) {
+    dv.setUint16(off, f.id, true); off += 2;
+    const nb = new TextEncoder().encode(f.name);
+    dv.setUint16(off, nb.length, true); off += 2;
+    out.set(nb, off); off += nb.length;
+    out[off] = f.color[0]; out[off+1] = f.color[1]; out[off+2] = f.color[2]; off += 3;
+  }
   return out;
 }
 
 export function decodeMapInfo(payload: Uint8Array): MapInfoPayload {
   requireLength(payload, 8, 'MapInfo');
   const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-  return {
-    width: dv.getUint16(0, true),
-    height: dv.getUint16(2, true),
-    chunksX: dv.getUint16(4, true),
-    chunksY: dv.getUint16(6, true),
-  };
+  const width = dv.getUint16(0, true);
+  const height = dv.getUint16(2, true);
+  const chunksX = dv.getUint16(4, true);
+  const chunksY = dv.getUint16(6, true);
+  const factions: FactionSummaryPayload[] = [];
+  if (payload.length >= 10) {
+    const count = dv.getUint16(8, true);
+    let off = 10;
+    for (let i = 0; i < count && off + 7 <= payload.length; i++) {
+      const id = dv.getUint16(off, true); off += 2;
+      const nlen = dv.getUint16(off, true); off += 2;
+      if (off + nlen + 3 > payload.length) break;
+      const name = new TextDecoder().decode(payload.subarray(off, off + nlen)); off += nlen;
+      const color: [number, number, number] = [payload[off], payload[off+1], payload[off+2]]; off += 3;
+      factions.push({ id, name, color });
+    }
+  }
+  return { width, height, chunksX, chunksY, factions };
 }
 
 /** 编码 ChunkData 帧(payload = 完整 map-core chunk 二进制)。 */
@@ -133,6 +182,39 @@ export function decodeEntityData<T>(payload: Uint8Array): T[] {
     throw new Error('EntityData payload is not a JSON array');
   }
   return parsed as T[];
+}
+
+/** S→C CityCaptureResult result 码(M7,与服务端 process_city_capture 一致)。 */
+export const CITY_CAPTURE_RESULT = {
+  Captured: 0,
+  Defended: 1,
+  AlreadyOwned: 2,
+  DestroyedAndCapped: 3,
+  NotCity: 4,
+} as const;
+
+/** S→C CityCaptureResult payload(M7)。 */
+export interface CityCaptureResultPayload {
+  entityId: number;
+  /** CITY_CAPTURE_RESULT 之一。 */
+  result: number;
+  hp: number;
+  garrison: number;
+  /** 攻击结算后的归属势力 id(0=无主)。 */
+  owner: number;
+}
+
+/** 解码 CityCaptureResult payload(15 字节定长)。 */
+export function decodeCityCaptureResult(payload: Uint8Array): CityCaptureResultPayload {
+  requireLength(payload, 15, 'CityCaptureResult');
+  const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  return {
+    entityId: dv.getUint32(0, true),
+    result: payload[4],
+    hp: dv.getUint32(5, true),
+    garrison: dv.getUint32(9, true),
+    owner: dv.getUint16(13, true),
+  };
 }
 
 /** 编码 Pong(模拟器/测试用)。 */

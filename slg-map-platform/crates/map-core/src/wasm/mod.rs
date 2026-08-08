@@ -7,4 +7,4 @@ mod chunk_wasm;
 mod path_wasm;
 
 pub use chunk_wasm::{chunk_from_js, chunk_to_js, wasm_decode_chunk, wasm_encode_chunk, ChunkJs};
-pub use path_wasm::{find_path_region, wasm_find_path, PathError, NODE_EXPANSION_LIMIT};
+pub use path_wasm::{find_path, find_path_region, PathError, NODE_EXPANSION_LIMIT};

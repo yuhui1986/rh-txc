@@ -9,6 +9,9 @@ import { GridOverlay } from "./GridOverlay";
 import { SelectionOverlay } from "./SelectionOverlay";
 import { EntityRenderer } from "./EntityRenderer";
 import { RegionOverlay } from "./RegionOverlay";
+import { ResourceHeatmapRenderer } from "./ResourceHeatmapRenderer";
+import { MoveCostOverlay } from "./MoveCostOverlay";
+import { LODManager } from "./LODManager";
 
 /** 编辑器画布场景:渲染手动驱动,无默认 ticker 帧循环(§11 禁令 5)。 */
 export class PixiApp {
@@ -25,6 +28,12 @@ export class PixiApp {
   readonly entityRenderer = new EntityRenderer();
   /** 区划边界 overlay(M2 §6.3,图层之上、网格之下)。 */
   readonly regionOverlay = new RegionOverlay();
+  /** M14-T2:资源热力图覆盖层。 */
+  readonly heatmapRenderer = new ResourceHeatmapRenderer();
+  /** M9:移速覆盖层。 */
+  readonly moveCostOverlay = new MoveCostOverlay();
+  /** M14-T3:LOD 管理器。 */
+  readonly lodManager = new LODManager();
 
   private resizeObserver: ResizeObserver | null = null;
   private initialized = false;
@@ -46,6 +55,8 @@ export class PixiApp {
     this.layerRenderer.entityContainer.addChild(this.entityRenderer.layer);
     this.viewportContainer.addChild(this.regionOverlay.layer);
     this.viewportContainer.addChild(this.gridOverlay.layer);
+    this.viewportContainer.addChild(this.heatmapRenderer.layer);
+    this.viewportContainer.addChild(this.moveCostOverlay.layer);
     this.viewportContainer.addChild(this.selectionOverlay.layer);
     // ticker 已停,窗口尺寸变化后需手动补一帧。
     this.resizeObserver = new ResizeObserver(() => this.render());
@@ -60,12 +71,15 @@ export class PixiApp {
     this.selectionOverlay.setMapInfo(doc.info);
     this.entityRenderer.clear();
     this.regionOverlay.setDocument(doc);
+    this.heatmapRenderer.setDocument(doc);
+    this.moveCostOverlay.setDocument(doc);
     this.render();
   }
 
   /** 数据修改后增量更新受影响 chunk 的纹理(§11 禁令 3)。 */
   updateChunks(coords: ChunkCoord[], doc: MapDocument): void {
     this.layerRenderer.updateChunks(coords, doc);
+    this.heatmapRenderer.invalidateCache();
     this.render();
   }
 
@@ -79,6 +93,11 @@ export class PixiApp {
   setLayerOpacity(kind: LayerKind, opacity: number): void {
     this.layerRenderer.setOpacity(kind, opacity);
     this.render();
+  }
+
+  /** 设置 LOD 等级(§7.2):更新所有 ChunkRenderer 的 LOD 并重绘。 */
+  setLODLevel(level: number): void {
+    this.layerRenderer.setLODLevel(level);
   }
 
   /** 手动渲染一帧。 */
@@ -95,6 +114,8 @@ export class PixiApp {
       return;
     }
     this.entityRenderer.destroy();
+    this.heatmapRenderer.destroy();
+    this.moveCostOverlay.destroy();
     this.regionOverlay.destroy();
     this.layerRenderer.destroy();
     this.gridOverlay.destroy();

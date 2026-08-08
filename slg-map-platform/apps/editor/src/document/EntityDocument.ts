@@ -36,6 +36,26 @@ export class EntityDocument {
     return entity;
   }
 
+  /**
+   * 批量载入（M6 修复 P1-6:地图加载时从 entities.json 水合）。
+   * 清空现有实体后按原 id 写入,并把自增计数器抬到 max(eN)+1,
+   * 避免后续 add() 与载入 id 冲突。
+   */
+  hydrate(entities: Entity[]): void {
+    this.entities.clear();
+    let maxId = 0;
+    for (const entity of entities) {
+      this.entities.set(entity.id, { ...entity, props: { ...entity.props } });
+      const m = /^e(\d+)$/.exec(entity.id);
+      if (m) {
+        maxId = Math.max(maxId, Number(m[1]));
+      }
+    }
+    if (maxId >= this.nextId) {
+      this.nextId = maxId + 1;
+    }
+  }
+
   /** 以给定 id 恢复实体（undo/redo 复用,不占用自增计数）。 */
   restore(entity: Entity): void {
     this.entities.set(entity.id, { ...entity, props: { ...entity.props } });

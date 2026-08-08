@@ -6,11 +6,13 @@ export type LayerKind =
   | "resource" // level + resource 合并显示
   | "region"
   | "entity"
-  | "passability"; // flags bit0 派生
+  | "passability" // flags bit0 派生
+  | "elevation"; // M14:高度覆盖层
 
 /** §4.2 z 序(即 addChild 顺序,§11 禁令 8)。 */
 export const LAYER_ORDER: LayerKind[] = [
   "terrain",
+  "elevation",
   "feature",
   "resource",
   "region",

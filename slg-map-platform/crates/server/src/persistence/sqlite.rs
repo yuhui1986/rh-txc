@@ -25,7 +25,8 @@ pub fn open_db(path: &str) -> Result<DbPool, PersistenceError> {
     Ok(Arc::new(Mutex::new(conn)))
 }
 
-/// 建表(§11.1 schema 原样)。
+/// 建表(§11.1 schema;M6 修复:cross-faction 事件新增
+/// old_faction_id / new_faction_id 列,审查报告问题 #4)。
 pub(crate) fn init_schema(conn: &Connection) -> Result<(), PersistenceError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS snapshots (
@@ -41,9 +42,37 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<(), PersistenceError> {
             player_id INTEGER NOT NULL,
             x INTEGER,
             y INTEGER,
+            old_faction_id INTEGER,
+            new_faction_id INTEGER,
             created_at TEXT NOT NULL
         );",
     )?;
+    // M5 旧库兼容:event_log 已存在但缺少 faction 列时在线补列
+    // (CREATE TABLE IF NOT EXISTS 对已有表不生效,需 ALTER 兜底)。
+    add_column_if_missing(conn, "event_log", "old_faction_id")?;
+    add_column_if_missing(conn, "event_log", "new_faction_id")?;
+    Ok(())
+}
+
+/// PRAGMA table_info 检查列是否存在,缺失则 ALTER TABLE 追加(可空列,旧行 NULL)。
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+) -> Result<(), PersistenceError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    let mut has_column = false;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            has_column = true;
+            break;
+        }
+    }
+    if !has_column {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} INTEGER;"))?;
+    }
     Ok(())
 }
 

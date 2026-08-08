@@ -65,6 +65,18 @@ impl ConnectionRegistry {
         }
     }
 
+    /// 广播下行消息给全部在线连接,返回成功发送数(M7:领地扩张广播)。
+    pub fn broadcast(&self, msg: &ServerMessage) -> usize {
+        let conns = self.lock_conns();
+        let mut sent = 0usize;
+        for tx in conns.values() {
+            if tx.send(msg.clone()).is_ok() {
+                sent += 1;
+            }
+        }
+        sent
+    }
+
     /// 当前在线连接数。
     pub fn len(&self) -> usize {
         self.lock_conns().len()

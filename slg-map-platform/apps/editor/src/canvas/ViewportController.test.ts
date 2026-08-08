@@ -1,4 +1,4 @@
-// 视口坐标转换单元测试(M1 §9.1)。纯函数测试,不依赖 DOM/WebGL。
+﻿// 视口坐标转换单元测试(M1 §9.1)。纯函数测试,不依赖 DOM/WebGL。
 
 import { describe, expect, it } from "vitest";
 import type { MapInfo } from "../document/MapDocument";
@@ -98,6 +98,10 @@ describe("ViewportController.centerOn (M2-T5)", () => {
       },
       layerRenderer: { applyCulling: () => {} },
       regionOverlay: { redraw: () => {} },
+      heatmapRenderer: { redraw: () => {} },
+      moveCostOverlay: { redraw: () => {} },
+      lodManager: { update: () => false, currentLevel: 0 },
+      setLODLevel: () => {},
       gridOverlay: { redraw: () => {} },
       selectionOverlay: { redraw: () => {} },
       render: () => {},

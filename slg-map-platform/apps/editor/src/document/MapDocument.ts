@@ -1,4 +1,4 @@
-// 地图数据容器(M1 §5)。
+﻿// 地图数据容器(M1 §5)。
 
 import type { ChunkDataWire, MapInfoWire } from "../ipc/types";
 import type { LayerKind } from "./LayerManager";
@@ -179,6 +179,8 @@ export class MapDocument {
     switch (layer) {
       case "terrain":
         return chunk.terrain;
+      case "elevation":
+        return chunk.elevation;
       case "feature":
         return chunk.feature;
       case "resource":

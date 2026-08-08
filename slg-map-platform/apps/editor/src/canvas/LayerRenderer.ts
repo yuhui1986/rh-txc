@@ -67,6 +67,13 @@ export class LayerRenderer {
     }
   }
 
+  /** 设置 LOD 等级(§7.2):更新所有 ChunkRenderer 的 LOD 并重绘。 */
+  setLODLevel(level: number): void {
+    for (const renderer of this.renderers.values()) {
+      renderer.setLODLevel(level);
+    }
+  }
+
   /** 切换图层可见性。 */
   setVisible(kind: LayerKind, visible: boolean): void {
     const container = this.containers.get(kind);

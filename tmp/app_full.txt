@@ -1,0 +1,502 @@
+﻿L1: ﻿import { useCallback, useEffect, useRef, useState } from "react";
+L2: import {
+L3:   loadEntities,
+L4:   loadFactions,
+L5:   loadMapPkg,
+L6:   saveEntities,
+L7:   sandboxTick as invokeSandboxTick,
+L8: } from "./ipc/commands";
+L9: import type { FactionWire } from "./ipc/types";
+L10: import { editorToWire, parseEntityId, wireToEditor } from "./document/entityWire";
+L11: import { MapDocument } from "./document/MapDocument";
+L12: import { CommandStack } from "./document/Command";
+L13: import { RemoveEntityCommand, UpdateEntityCommand } from "./document/EntityCommand";
+L14: import { EntityDocument } from "./document/EntityDocument";
+L15: import { ENTITY_REGISTRY } from "./document/EntityRegistry";
+L16: import type { TileRef } from "./document/MagicWandCommand";
+L17: import { LayerManager } from "./document/LayerManager";
+L18: import type { LayerKind, LayerState } from "./document/LayerManager";
+L19: import type { ViewportStatus } from "./canvas/ViewportController";
+L20: import { isEditableTarget } from "./canvas/ViewportController";
+L21: import { EntityInspector } from "./components/EntityInspector";
+L22: import { RegionPicker } from "./components/RegionPicker";
+L23: import { EditorCanvas } from "./components/EditorCanvas";
+L24: import type { EditorApi, ToolMode } from "./components/EditorCanvas";
+L25: import { FillValuePicker } from "./components/FillValuePicker";
+L26: import { Minimap } from "./components/Minimap";
+L27: import { LayerPanel } from "./components/LayerPanel";
+L28: import { SelectionPanel } from "./components/SelectionPanel";
+L29: import { StatusBar } from "./components/StatusBar";
+L30: import { Toolbar } from "./components/Toolbar";
+L31: import { ExportButton } from "./components/ExportButton";
+L32: import { GeneratePanel } from "./components/GeneratePanel";
+L33: import { ValidatePanel } from "./components/ValidatePanel";
+L34: import { FactionPanel } from "./components/FactionPanel";
+L35: import { VictoryPanel } from "./components/VictoryPanel";
+L36: import { EventEditor } from "./components/EventEditor";
+L37: import { PlaytestPanel } from "./components/PlaytestPanel";
+L38: import { PlaytestOverlay } from "./components/PlaytestOverlay";
+L39: import { useSandbox } from "./hooks/useSandbox";
+L40: import { WorkshopPanel } from "./components/WorkshopPanel";
+L41: import { HeightBrushPanel } from "./components/HeightBrushPanel";
+L42: import type { HeightBrushConfig } from "./tools/HeightBrushTool";
+L43: import { ResourceSprayPanel } from "./components/ResourceSprayPanel";
+L44: import type { ResourceSprayConfig } from "./tools/ResourceSprayTool";
+L45: import { BatchLevelDialog } from "./components/BatchLevelDialog";
+L46: import { ResourceHeatmapLegend } from "./components/ResourceHeatmapLegend";
+L47: import type { BatchLevelConfig } from "./tools/BatchLevelTool";
+L48: import { BatchLevelCommand } from "./document/ResourceCommand";
+L49: 
+L50: export default function App() {
+L51:   // pnpm tauri dev 的进程 cwd 为 apps/editor,仓库级 target/ 在 ../../。
+L52:   const [mapDir, setMapDir] = useState("../../target/test-map.pkg");
+L53:   const [status, setStatus] = useState("");
+L54:   const [error, setError] = useState("");
+L55:   const [loading, setLoading] = useState(false);
+L56:   const [doc, setDoc] = useState<MapDocument | null>(null);
+L57:   const [viewportStatus, setViewportStatus] = useState<ViewportStatus | null>(
+L58:     null,
+L59:   );
+L60:   const handleViewportStatus = useCallback(
+L61:     (s: ViewportStatus) => setViewportStatus(s),
+L62:     [],
+L63:   );
+L64:   const [gridVisible, setGridVisible] = useState(true);
+L65:   const toggleGrid = useCallback(() => setGridVisible((v) => !v), []);
+L66: 
+L67:   // M2-T1:命令栈归属 App(重载地图换新栈);Toolbar 共享 undo/redo 状态。
+L68:   const [commandStack, setCommandStack] = useState(() => new CommandStack());
+L69:   const [history, setHistory] = useState({
+L70:     canUndo: false,
+L71:     canRedo: false,
+L72:     version: 0,
+L73:   });
+L74:   const editorApiRef = useRef<EditorApi | null>(null);
+L75:   // M2-T5:version 随每次命令递增,驱动小地图节流重绘。
+L76:   const handleHistoryChange = useCallback(
+L77:     (canUndo: boolean, canRedo: boolean) =>
+L78:       setHistory((h) => ({ canUndo, canRedo, version: h.version + 1 })),
+L79:     [],
+L80:   );
+L81:   const registerEditorApi = useCallback((api: EditorApi | null) => {
+L82:     editorApiRef.current = api;
+L83:   }, []);
+L84: 
+L85:   // M2-T3:实体文档/放置种类/选中实体。
+L86:   const [entityDoc, setEntityDoc] = useState(() => new EntityDocument());
+L87:   const [entityTypeKey, setEntityTypeKey] = useState<string>(
+L88:     () => Object.keys(ENTITY_REGISTRY)[0],
+L89:   );
+L90:   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
+L91:   // M6 修复(P0-3):势力列表供 EntityInspector 归属选择;势力面板浮动开关。
+L92:   const [factions, setFactions] = useState<FactionWire[]>([]);
+L93:   const [factionPanelOpen, setFactionPanelOpen] = useState(false);
+L94:   // M10: 试玩模式
+L95:   const sandbox = useSandbox();
+L96:   const [victoryPanelOpen, setVictoryPanelOpen] = useState(false);
+L97:   const [eventEditorOpen, setEventEditorOpen] = useState(false);
+L98:   const [workshopOpen, setWorkshopOpen] = useState(false);
+L99:   const [sprayConfig, setSprayConfig] = useState<ResourceSprayConfig>({
+L100:     resourceType: 1, level: 5, radius: 2, mode: "paint",
+L101:   });
+L102:   const [batchDialogOpen, setBatchDialogOpen] = useState(false);
+L103:   const [heatmapVisible, setHeatmapVisible] = useState(false);
+L104:   const [moveCostVisible, setMoveCostVisible] = useState(false);
+L105:   const [heightBrushConfig, setHeightBrushConfig] = useState<HeightBrushConfig>({
+L106:     mode: "raise", radius: 3, intensity: 10, falloff: "smooth",
+L107:   });
+L108:   // M2-T6:点选模式状态栏 tile 值显示。
+L109:   const [tileInfo, setTileInfo] = useState<string | null>(null);
+L110: 
+L111:   // M2-T4:区划列表(M2 无独立 Region 表,仅 UI 层维护已知 ID)+ 笔刷尺寸。
+L112:   const [regionIds, setRegionIds] = useState<number[]>([1, 2, 3]);
+L113:   const [brushSize, setBrushSize] = useState(3);
+L114:   const handleAddRegion = () => {
+L115:     const next = Math.min(65535, Math.max(0, ...regionIds) + 1);
+L116:     if (!regionIds.includes(next)) {
+L117:       setRegionIds([...regionIds, next]);
+L118:     }
+L119:     setRegionValue(next);
+L120:   };
+L121:   const selectedEntity = selectedEntityId
+L122:     ? (entityDoc.get(selectedEntityId) ?? null)
+L123:     : null;
+L124:   const handleUpdateOwner = (id: string, owner: number) => {
+L125:     editorApiRef.current?.execute(
+L126:       new UpdateEntityCommand(entityDoc, id, { props: { owner } }),
+L127:     );
+L128:   };
+L129:   // M7 fix #10: city property edits go through UpdateEntityCommand too (undoable).
+L130:   const handleUpdateProps = (id: string, props: Record<string, string>) => {
+L131:     editorApiRef.current?.execute(
+L132:       new UpdateEntityCommand(entityDoc, id, { props }),
+L133:     );
+L134:   };
+L135: 
+L136:   // M2-T6:Delete 删除选中实体(RemoveEntityCommand,可 undo);V 切换点选模式。
+L137:   useEffect(() => {
+L138:     const onKeyDown = (e: KeyboardEvent) => {
+L139:       if (isEditableTarget(e.target)) {
+L140:         return;
+L141:       }
+L142:       if (
+L143:         (e.key === "v" || e.key === "V") &&
+L144:         !e.ctrlKey &&
+L145:         !e.metaKey &&
+L146:         !e.altKey
+L147:       ) {
+L148:         setToolMode("select");
+L149:         return;
+L150:       }
+L151:       if (e.key !== "Delete" || !selectedEntityId) {
+L152:         return;
+L153:       }
+L154:       editorApiRef.current?.execute(
+L155:         new RemoveEntityCommand(entityDoc, selectedEntityId),
+L156:       );
+L157:       setSelectedEntityId(null);
+L158:     };
+L159:     window.addEventListener("keydown", onKeyDown);
+L160:     return () => window.removeEventListener("keydown", onKeyDown);
+L161:   }, [selectedEntityId, entityDoc]);
+L162: 
+L163:   // M2-T2:选择工具模式与当前选区(tile 集合)。
+L164:   const [toolMode, setToolMode] = useState<ToolMode>("rect");
+L165:   const [selectionTiles, setSelectionTiles] = useState<TileRef[] | null>(null);
+L166:   const handleSelectionChange = useCallback(
+L167:     (tiles: TileRef[] | null) => setSelectionTiles(tiles),
+L168:     [],
+L169:   );
+L170: 
+L171:   // 各图层填充值(M2 T0b):terrain 0–7,feature/resource 0–4,region u16,passability 0/1。
+L172:   const [terrainValue, setTerrainValue] = useState(0);
+L173:   const [featureValue, setFeatureValue] = useState(1);
+L174:   const [resourceValue, setResourceValue] = useState(1);
+L175:   const [regionValue, setRegionValue] = useState(1);
+L176:   const [passabilityValue, setPassabilityValue] = useState(1);
+L177: 
+L178:   // 图层状态(M2 §4.1):LayerManager 为唯一事实源,React 状态仅做镜像渲染。
+L179:   const layerManagerRef = useRef<LayerManager | null>(null);
+L180:   if (!layerManagerRef.current) {
+L181:     layerManagerRef.current = new LayerManager();
+L182:   }
+L183:   const layerManager = layerManagerRef.current;
+L184:   const [layerStates, setLayerStates] = useState<LayerState[]>(() =>
+L185:     layerManager.getAll(),
+L186:   );
+L187:   const handleToggleLayerVisibility = useCallback(
+L188:     (kind: LayerKind) => {
+L189:       layerManager.toggleVisibility(kind);
+L190:       setLayerStates(layerManager.getAll());
+L191:     },
+L192:     [layerManager],
+L193:   );
+L194:   const handleSetLayerActive = useCallback(
+L195:     (kind: LayerKind) => {
+L196:       layerManager.setActive(kind);
+L197:       setLayerStates(layerManager.getAll());
+L198:     },
+L199:     [layerManager],
+L200:   );
+L201:   const handleLayerOpacity = useCallback(
+L202:     (kind: LayerKind, opacity: number) => {
+L203:       layerManager.setOpacity(kind, opacity);
+L204:       setLayerStates(layerManager.getAll());
+L205:     },
+L206:     [layerManager],
+L207:   );
+L208:   const activeLayer: LayerKind = layerManager.getActive();
+L209:   const fillValue =
+L210:     activeLayer === "terrain"
+L211:       ? terrainValue
+L212:       : activeLayer === "feature"
+L213:         ? featureValue
+L214:         : activeLayer === "resource"
+L215:           ? resourceValue
+L216:           : activeLayer === "region"
+L217:             ? regionValue
+L218:             : activeLayer === "passability"
+L219:               ? passabilityValue
+L220:               : 0;
+L221: 
+L222:   // M2-T2:选区面板操作(填充/清除经 MagicWandCommand,可 undo)。
+L223:   const handleSelectionFill = useCallback(() => {
+L224:     if (selectionTiles) {
+L225:       editorApiRef.current?.applyTiles(selectionTiles, fillValue);
+L226:     }
+L227:   }, [selectionTiles, fillValue]);
+L228:   const handleSelectionClear = useCallback(() => {
+L229:     if (selectionTiles) {
+L230:       editorApiRef.current?.applyTiles(selectionTiles, 0);
+L231:     }
+L232:   }, [selectionTiles]);
+L233:   const handleBatchConfirm = useCallback((config: BatchLevelConfig) => {
+L234:     if (!selectionTiles || selectionTiles.length === 0) return;
+L235:     editorApiRef.current?.execute(new BatchLevelCommand(selectionTiles, config.action, config.value));
+L236:     setBatchDialogOpen(false);
+L237:   }, [selectionTiles]);
+L238: 
+L239:   const handleSelectionCancel = useCallback(() => {
+L240:     editorApiRef.current?.clearSelection();
+L241:   }, []);
+L242: 
+L243:   async function handleLoad() {
+L244:     setLoading(true);
+L245:     setError("");
+L246:     setStatus("");
+L247:     setViewportStatus(null);
+L248:     try {
+L249:       // M6 修复(P1-6):地图/实体/势力并行加载;实体/势力缺失不阻塞地图打开。
+L250:       const [result, wireEntities, wireFactions] = await Promise.all([
+L251:         loadMapPkg(mapDir.trim()),
+L252:         loadEntities(mapDir.trim()).catch(() => []),
+L253:         loadFactions(mapDir.trim()).catch(() => []),
+L254:       ]);
+L255:       const loaded = MapDocument.fromWire(result.info, result.chunks);
+L256:       setDoc(loaded);
+L257:       // M2-T1/T2/T3:新地图重置命令栈、历史状态、选区与实体文档。
+L258:       setCommandStack(new CommandStack());
+L259:       setHistory({ canUndo: false, canRedo: false, version: 0 });
+L260:       setSelectionTiles(null);
+L261:       const hydrated = new EntityDocument({
+L262:         width: loaded.info.width,
+L263:         height: loaded.info.height,
+L264:       });
+L265:       hydrated.hydrate(
+L266:         wireEntities
+L267:           .map(wireToEditor)
+L268:           .filter((e): e is NonNullable<typeof e> => e !== null),
+L269:       );
+L270:       setEntityDoc(hydrated);
+L271:       setFactions(wireFactions);
+L272:       setSelectedEntityId(null);
+L273:       setStatus(
+L274:         `Loaded ${loaded.info.chunksX * loaded.info.chunksY} chunks (` +
+L275:           `${loaded.info.width}×${loaded.info.height})`,
+L276:       );
+L277:     } catch (err) {
+L278:       setError(String(err));
+L279:     } finally {
+L280:       setLoading(false);
+L281:     }
+L282:   }
+L283: 
+L284:   // M6 修复(P1-6):实体编辑结果落盘到 map.pkg entities.json。
+L285:   async function handleSaveEntities() {
+L286:     if (!doc) {
+L287:       return;
+L288:     }
+L289:     try {
+L290:       const wires = entityDoc
+L291:         .getAll()
+L292:         .map((e) => editorToWire(e, parseEntityId(e.id)));
+L293:       await saveEntities(mapDir.trim(), wires);
+L294:       setStatus(`已保存 ${wires.length} 个实体到 entities.json`);
+L295:     } catch (err) {
+L296:       setError(String(err));
+L297:     }
+L298:   }
+L299: 
+L300:   return (
+L301:     <div className="flex h-screen flex-col bg-zinc-900 text-zinc-100">
+L302:       <header className="flex items-center gap-3 border-b border-zinc-700 px-4 py-2">
+L303:         <h1 className="text-base font-semibold">SLG Map Editor</h1>
+L304:         <input
+L305:           className="min-w-64 flex-1 rounded border border-zinc-600 bg-zinc-800 px-2 py-1 text-sm"
+L306:           value={mapDir}
+L307:           placeholder="map.pkg 目录路径"
+L308:           onChange={(e) => setMapDir(e.target.value)}
+L309:         />
+L310:         <button
+L311:           type="button"
+L312:           className="rounded border border-zinc-600 px-3 py-1 text-sm hover:bg-zinc-700 disabled:opacity-50"
+L313:           disabled={loading}
+L314:           onClick={handleLoad}
+L315:         >
+L316:           {loading ? "加载中…" : "加载地图"}
+L317:         </button>
+L318:         <button
+L319:           type="button"
+L320:           className="rounded border border-zinc-600 px-3 py-1 text-sm hover:bg-zinc-700 disabled:opacity-50"
+L321:           disabled={!doc || loading}
+L322:           title="把实体编辑结果写回 map.pkg 的 entities.json(M6 修复 P1-6)"
+L323:           onClick={handleSaveEntities}
+L324:         >
+L325:           保存实体
+L326:         </button>
+L327:         {status && <span className="whitespace-nowrap text-sm text-zinc-300">{status}</span>}
+L328:       </header>
+L329:       <div className="flex items-center gap-2 border-b border-zinc-700 px-4 py-1.5">
+L330:         <span className="text-xs text-zinc-500">M3 管线</span>
+L331:         <GeneratePanel onGenerated={setMapDir} />
+L332:         <ValidatePanel
+L333:           mapDir={mapDir}
+L334:           onLocate={(x, y) => editorApiRef.current?.navigateTo(x, y)}
+L335:         />
+L336:         <ExportButton inputDir={mapDir} />
+L337:       </div>
+L338:       {doc && (
+L339:         <div className="flex items-center justify-between gap-4 border-b border-zinc-700 px-4 py-1.5">
+L340:           <Toolbar
+L341:             gridVisible={gridVisible}
+L342:             onToggleGrid={toggleGrid}
+L343:             canUndo={history.canUndo}
+L344:             canRedo={history.canRedo}
+L345:             onUndo={() => editorApiRef.current?.undo()}
+L346:             onRedo={() => editorApiRef.current?.redo()}
+L347:             toolMode={toolMode}
+L348:             onToolModeChange={setToolMode}
+L349:             entityTypeKey={entityTypeKey}
+L350:             onEntityTypeKeyChange={setEntityTypeKey}
+L351:           />
+L352:           {activeLayer === "entity" ? (
+L353:             <span className="text-xs text-zinc-500">
+L354:               实体层:放置/选择工具见 M2-T3/T6
+L355:             </span>
+L356:           ) : activeLayer === "region" ? (
+L357:             <RegionPicker
+L358:               regionIds={regionIds}
+L359:               selected={regionValue}
+L360:               brushSize={brushSize}
+L361:               onSelect={setRegionValue}
+L362:               onAddRegion={handleAddRegion}
+L363:               onBrushSize={setBrushSize}
+L364:             />
+L365:           ) : (
+L366:             <FillValuePicker
+L367:               layer={activeLayer}
+L368:               terrainValue={terrainValue}
+L369:               featureValue={featureValue}
+L370:               resourceValue={resourceValue}
+L371:               regionValue={regionValue}
+L372:               passabilityValue={passabilityValue}
+L373:               onTerrain={setTerrainValue}
+L374:               onFeature={setFeatureValue}
+L375:               onResource={setResourceValue}
+L376:               onRegion={setRegionValue}
+L377:               onPassability={setPassabilityValue}
+L378:             />
+L379:           )}
+L380:         </div>
+L381:       )}
+L382:       {doc ? (
+L383:         <>
+L384:           <div className="relative flex flex-1 overflow-hidden">
+L385:             <LayerPanel
+L386:               layers={layerStates}
+L387:               onToggleVisibility={handleToggleLayerVisibility}
+L388:               onSetActive={handleSetLayerActive}
+L389:               onOpacityChange={handleLayerOpacity}
+L390:             />
+L391:             <EditorCanvas
+L392:               doc={doc}
+L393:               gridVisible={gridVisible}
+L394:               activeLayer={activeLayer}
+L395:               layers={layerStates}
+L396:               commandStack={commandStack}
+L397:               toolMode={toolMode}
+L398:               onHistoryChange={handleHistoryChange}
+L399:               onSelectionChange={handleSelectionChange}
+L400:               registerEditorApi={registerEditorApi}
+L401:               onStatus={handleViewportStatus}
+L402:               entityDocument={entityDoc}
+L403:               entityTypeKey={toolMode === "entity" ? entityTypeKey : null}
+L404:               selectedEntityId={selectedEntityId}
+L405:               onSelectEntity={setSelectedEntityId}
+L406:               brushSize={brushSize}
+L407:               regionValue={regionValue}
+L408:               onTileInspect={setTileInfo}
+L409:             />
+L410:             {(toolMode === "entity" || selectedEntity) && (
+L411:               <div className="absolute bottom-[178px] right-3 z-10 w-64">
+L412:                 <EntityInspector
+L413:                   entity={selectedEntity}
+L414:                   factions={factions}
+L415:                   onUpdateOwner={handleUpdateOwner}
+L416:                   onUpdateProps={handleUpdateProps}
+L417:                 />
+L418:               </div>
+L419:             )}
+L420:             {/* M6 修复(P0-3):势力配置面板挂载(浮动,可折叠)。 */}
+L421:             <div className="absolute right-3 top-3 z-10 flex flex-col items-end gap-1">
+L422:               <button
+L423:                 type="button"
+L424:                 className="rounded border border-zinc-600 bg-zinc-900/95 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800"
+L425:                 onClick={() => setFactionPanelOpen((v) => !v)}
+L426:               >
+L427:                 {factionPanelOpen ? "关闭势力面板" : "势力配置"}
+L428:               </button>
+L429:               {factionPanelOpen && (
+L430:                 <div className="max-h-[70vh] w-80 overflow-y-auto">
+L431:                   <FactionPanel mapDir={mapDir} onSaved={setFactions} />
+L432:                 </div>
+L433:               )}
+L434:             </div>
+L435:             {/* M10: 试玩覆盖层 */}
+L436:             {sandbox.mode === "playtest" && sandbox.snapshot && (
+L437:               <PlaytestOverlay snapshot={sandbox.snapshot} factions={factions} />
+L438:             )}
+L439:             {/* M10: 试玩控制面板 */}
+L440:             {sandbox.mode === "playtest" && sandbox.snapshot && (
+L441:               <PlaytestPanel
+L442:                 snapshot={sandbox.snapshot}
+L443:                 factions={factions}
+L444:                 autoTick={sandbox.autoTick}
+L445:                 onToggleTick={() => sandbox.setAutoTick(!sandbox.autoTick)}
+L446:                 onStepTick={async () => { await invokeSandboxTick(); await sandbox.refreshSnapshot(); }}
+L447:                 onReset={sandbox.reset}
+L448:                 onReturnToEdit={sandbox.returnToEdit}
+L449:               />
+L450:             )}
+L451:             <Minimap
+L452:               doc={doc}
+L453:               viewport={viewportStatus}
+L454:               dataVersion={history.version}
+L455:               onNavigate={(worldX, worldY) =>
+L456:                 editorApiRef.current?.navigateTo(worldX, worldY)
+L457:               }
+L458:             />
+L459:             {selectionTiles && selectionTiles.length > 0 && (
+L460:               <SelectionPanel
+L461:                 tileCount={selectionTiles.length}
+L462:                 entityLayer={activeLayer === "entity"}
+L463:                 onFill={handleSelectionFill}
+L464:                 onClear={handleSelectionClear}
+L465:                 onCancel={handleSelectionCancel}
+L466:               />
+L467:             )}
+L468:           </div>
+L469:             {/* M14-T2: 热力图/移速切换按钮 */}
+L470:             <div className="absolute left-3 bottom-3 z-10 flex flex-col gap-1">
+L471:               <button
+L472:                 type="button"
+L473:                 className={"rounded border px-2 py-1 text-xs " + (heatmapVisible ? "border-sky-500 bg-sky-600/30 text-sky-200" : "border-zinc-600 bg-zinc-900/95 text-zinc-300 hover:bg-zinc-800")}
+L474:                 onClick={() => setHeatmapVisible((v) => !v)}
+L475:               >
+L476:                 {"热力图:" + (heatmapVisible ? "开" : "关")}
+L477:               </button>
+L478:               <button
+L479:                 type="button"
+L480:                 className={"rounded border px-2 py-1 text-xs " + (moveCostVisible ? "border-sky-500 bg-sky-600/30 text-sky-200" : "border-zinc-600 bg-zinc-900/95 text-zinc-300 hover:bg-zinc-800")}
+L481:                 onClick={() => setMoveCostVisible((v) => !v)}
+L482:               >
+L483:                 {"移速层:" + (moveCostVisible ? "开" : "关")}
+L484:               </button>
+L485:             </div>
+L486:             <ResourceHeatmapLegend visible={heatmapVisible} />
+L487:           <StatusBar status={viewportStatus} tileInfo={tileInfo} />
+L488:         </>
+L489:       ) : (
+L490:         <main className="flex flex-1 items-center justify-center">
+L491:           <p className="text-sm text-zinc-500">输入 map.pkg 目录后点击加载</p>
+L492:         </main>
+L493:       )}
+L494:       {error && (
+L495:         <footer className="border-t border-zinc-700 px-4 py-2 text-sm text-red-400">
+L496:           {error}
+L497:         </footer>
+L498:       )}
+L499:     </div>
+L500:   );
+L501: }
+L502: 

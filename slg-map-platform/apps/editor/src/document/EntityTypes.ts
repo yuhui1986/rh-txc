@@ -1,4 +1,4 @@
-/**
+﻿/**
  * M2-T1: 实体类型定义（设计文档 §5.1）。
  * 独立成模块,避免 EntityDocument ↔ EntityRegistry 循环引用。
  */
@@ -12,6 +12,20 @@ export enum EntityKind {
   SpawnPortal = "spawn_portal",
   Waypoint = "waypoint",
   Special = "special",
+  // M6 原生种类(map-core EntityKind):entities.json 直接加载/保存
+  MainCity = "main_city",
+  SubCity = "sub_city",
+  NpcCity = "npc_city",
+  Pass = "pass",
+  Ferry = "ferry",
+  Bandit = "bandit",
+  Resource = "resource",
+  Spawn = "spawn",
+  // M7 城池等级
+  CityCounty = "city_county",
+  CityPrefecture = "city_prefecture",
+  CityStateCapital = "city_state_capital",
+  CityLuoyang = "city_luoyang",
 }
 
 /** 占地尺寸（tile 数）;offset 为相对锚点 tile 的偏移。 */

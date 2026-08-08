@@ -1,4 +1,4 @@
-// 工具栏（M1 §10-T4:网格切换;M2-T1:撤销/重做;M2-T2:选择工具模式）。
+﻿// 工具栏（M1 §10-T4:网格切换;M2-T1:撤销/重做;M2-T2:选择工具模式）。
 
 import { ENTITY_REGISTRY } from "../document/EntityRegistry";
 import type { ToolMode } from "./EditorCanvas";
@@ -72,6 +72,8 @@ export function Toolbar({
       {modeBtn("select", "点选", "点击选中实体;点击空地显示 tile 值;Delete 删除选中实体;快捷键 V")}
       {modeBtn("entity", "实体", "点击地图放置所选实体;点击已有实体则选中")}
       {modeBtn("region", "区划", "点击/拖拽涂刷当前区划 ID")}
+  {modeBtn("height", "高度笔刷", "点击/拖拽编辑地形高度(elevation)")}
+  {modeBtn("spray", "资源喷涂", "点击/拖拽喷涂资源类型和等级")}
       <span className="mx-1 h-5 w-px bg-zinc-700" />
       {toolMode === "entity" && (
         <select

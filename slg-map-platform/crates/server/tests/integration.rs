@@ -278,12 +278,18 @@ async fn ws_connect_and_map_info() {
 
     send_msg(&mut ws, &ClientMessage::Connect { player_id: 1 }).await;
     let payload = read_frame_of_type(&mut ws, &mut buf, MSG_MAP_INFO).await;
-    assert_eq!(payload.len(), 8);
+    // M6: MapInfo payload = base(8B) + factions_count(u16 LE, 2B) + faction entries
+    assert!(
+        payload.len() >= 10,
+        "MapInfo payload should be at least 10 bytes (8 base + 2 factions_count)"
+    );
     let width = u16::from_le_bytes([payload[0], payload[1]]);
     let height = u16::from_le_bytes([payload[2], payload[3]]);
     let chunks_x = u16::from_le_bytes([payload[4], payload[5]]);
     let chunks_y = u16::from_le_bytes([payload[6], payload[7]]);
     assert_eq!((width, height, chunks_x, chunks_y), (64, 64, 1, 1));
+    let factions_count = u16::from_le_bytes([payload[8], payload[9]]);
+    assert_eq!(factions_count, 0, "test runtime has no factions");
 
     // 玩家已注册且绑定连接。
     let s = srv.state.read().await;
@@ -351,10 +357,12 @@ async fn ws_occupy_and_update() {
     assert_eq!(tile.len(), 6, "一期占地一次只改一个 tile");
     assert_eq!(tile[0], 10, "local_x");
     assert_eq!(tile[1], 12, "local_y");
+    // M6 §7.2:ChunkUpdate 的 owner 字段即 faction_id;测试服未加载 factions,
+    // 玩家 faction_id 保持 0,故 owner = 0。
     assert_eq!(
         u32::from_le_bytes([tile[2], tile[3], tile[4], tile[5]]),
-        1,
-        "owner = 占地玩家"
+        0,
+        "owner = 占地玩家的 faction_id(无势力时为 0)"
     );
 
     // 状态已生效(ChunkUpdate 在 tick 处理成功后推送)。

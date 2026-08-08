@@ -9,6 +9,7 @@ const LAYER_LABELS: Record<LayerKind, string> = {
   region: "区划",
   entity: "实体",
   passability: "通行",
+  elevation: "高程",
 };
 
 interface LayerPanelProps {

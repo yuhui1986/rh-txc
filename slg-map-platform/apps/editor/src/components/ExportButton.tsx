@@ -85,6 +85,7 @@ export function ExportButton({ inputDir }: ExportButtonProps) {
             <div className="mt-2 text-xs text-emerald-400">
               <p>已导出 {summary.chunk_count} chunks:</p>
               <p className="break-all text-zinc-400">{summary.manifest_path}</p>
+              <p className="break-all text-zinc-400">{summary.factions_path}</p>
               <p className="break-all text-zinc-400">{summary.minimap_path}</p>
               {summary.warnings.map((warning, i) => (
                 <p key={i} className="text-yellow-400">

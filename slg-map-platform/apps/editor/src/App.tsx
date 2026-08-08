@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { loadMapPkg } from "./ipc/commands";
+﻿import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  loadEntities,
+  loadFactions,
+  loadMapPkg,
+  saveEntities,
+  sandboxTick as invokeSandboxTick,
+} from "./ipc/commands";
+import type { FactionWire } from "./ipc/types";
+import { editorToWire, parseEntityId, wireToEditor } from "./document/entityWire";
 import { MapDocument } from "./document/MapDocument";
 import { CommandStack } from "./document/Command";
 import { RemoveEntityCommand, UpdateEntityCommand } from "./document/EntityCommand";
@@ -23,6 +31,21 @@ import { Toolbar } from "./components/Toolbar";
 import { ExportButton } from "./components/ExportButton";
 import { GeneratePanel } from "./components/GeneratePanel";
 import { ValidatePanel } from "./components/ValidatePanel";
+import { FactionPanel } from "./components/FactionPanel";
+import { VictoryPanel } from "./components/VictoryPanel";
+import { EventEditor } from "./components/EventEditor";
+import { PlaytestPanel } from "./components/PlaytestPanel";
+import { PlaytestOverlay } from "./components/PlaytestOverlay";
+import { useSandbox } from "./hooks/useSandbox";
+import { WorkshopPanel } from "./components/WorkshopPanel";
+import { HeightBrushPanel } from "./components/HeightBrushPanel";
+import type { HeightBrushConfig } from "./tools/HeightBrushTool";
+import { ResourceSprayPanel } from "./components/ResourceSprayPanel";
+import type { ResourceSprayConfig } from "./tools/ResourceSprayTool";
+import { BatchLevelDialog } from "./components/BatchLevelDialog";
+import { ResourceHeatmapLegend } from "./components/ResourceHeatmapLegend";
+import type { BatchLevelConfig } from "./tools/BatchLevelTool";
+import { BatchLevelCommand } from "./document/ResourceCommand";
 
 export default function App() {
   // pnpm tauri dev 的进程 cwd 为 apps/editor,仓库级 target/ 在 ../../。
@@ -65,6 +88,23 @@ export default function App() {
     () => Object.keys(ENTITY_REGISTRY)[0],
   );
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
+  // M6 修复(P0-3):势力列表供 EntityInspector 归属选择;势力面板浮动开关。
+  const [factions, setFactions] = useState<FactionWire[]>([]);
+  const [factionPanelOpen, setFactionPanelOpen] = useState(false);
+  // M10: 试玩模式
+  const sandbox = useSandbox();
+  const [victoryPanelOpen, setVictoryPanelOpen] = useState(false);
+  const [eventEditorOpen, setEventEditorOpen] = useState(false);
+  const [workshopOpen, setWorkshopOpen] = useState(false);
+  const [sprayConfig, setSprayConfig] = useState<ResourceSprayConfig>({
+    resourceType: 1, level: 5, radius: 2, mode: "paint",
+  });
+  const [batchDialogOpen, setBatchDialogOpen] = useState(false);
+  const [heatmapVisible, setHeatmapVisible] = useState(false);
+  const [moveCostVisible, setMoveCostVisible] = useState(false);
+  const [heightBrushConfig, setHeightBrushConfig] = useState<HeightBrushConfig>({
+    mode: "raise", radius: 3, intensity: 10, falloff: "smooth",
+  });
   // M2-T6:点选模式状态栏 tile 值显示。
   const [tileInfo, setTileInfo] = useState<string | null>(null);
 
@@ -84,6 +124,12 @@ export default function App() {
   const handleUpdateOwner = (id: string, owner: number) => {
     editorApiRef.current?.execute(
       new UpdateEntityCommand(entityDoc, id, { props: { owner } }),
+    );
+  };
+  // M7 fix #10: city property edits go through UpdateEntityCommand too (undoable).
+  const handleUpdateProps = (id: string, props: Record<string, string>) => {
+    editorApiRef.current?.execute(
+      new UpdateEntityCommand(entityDoc, id, { props }),
     );
   };
 
@@ -184,6 +230,12 @@ export default function App() {
       editorApiRef.current?.applyTiles(selectionTiles, 0);
     }
   }, [selectionTiles]);
+  const handleBatchConfirm = useCallback((config: BatchLevelConfig) => {
+    if (!selectionTiles || selectionTiles.length === 0) return;
+    editorApiRef.current?.execute(new BatchLevelCommand(selectionTiles, config.action, config.value));
+    setBatchDialogOpen(false);
+  }, [selectionTiles]);
+
   const handleSelectionCancel = useCallback(() => {
     editorApiRef.current?.clearSelection();
   }, []);
@@ -194,19 +246,29 @@ export default function App() {
     setStatus("");
     setViewportStatus(null);
     try {
-      const result = await loadMapPkg(mapDir.trim());
+      // M6 修复(P1-6):地图/实体/势力并行加载;实体/势力缺失不阻塞地图打开。
+      const [result, wireEntities, wireFactions] = await Promise.all([
+        loadMapPkg(mapDir.trim()),
+        loadEntities(mapDir.trim()).catch(() => []),
+        loadFactions(mapDir.trim()).catch(() => []),
+      ]);
       const loaded = MapDocument.fromWire(result.info, result.chunks);
       setDoc(loaded);
       // M2-T1/T2/T3:新地图重置命令栈、历史状态、选区与实体文档。
       setCommandStack(new CommandStack());
       setHistory({ canUndo: false, canRedo: false, version: 0 });
       setSelectionTiles(null);
-      setEntityDoc(
-        new EntityDocument({
-          width: loaded.info.width,
-          height: loaded.info.height,
-        }),
+      const hydrated = new EntityDocument({
+        width: loaded.info.width,
+        height: loaded.info.height,
+      });
+      hydrated.hydrate(
+        wireEntities
+          .map(wireToEditor)
+          .filter((e): e is NonNullable<typeof e> => e !== null),
       );
+      setEntityDoc(hydrated);
+      setFactions(wireFactions);
       setSelectedEntityId(null);
       setStatus(
         `Loaded ${loaded.info.chunksX * loaded.info.chunksY} chunks (` +
@@ -216,6 +278,22 @@ export default function App() {
       setError(String(err));
     } finally {
       setLoading(false);
+    }
+  }
+
+  // M6 修复(P1-6):实体编辑结果落盘到 map.pkg entities.json。
+  async function handleSaveEntities() {
+    if (!doc) {
+      return;
+    }
+    try {
+      const wires = entityDoc
+        .getAll()
+        .map((e) => editorToWire(e, parseEntityId(e.id)));
+      await saveEntities(mapDir.trim(), wires);
+      setStatus(`已保存 ${wires.length} 个实体到 entities.json`);
+    } catch (err) {
+      setError(String(err));
     }
   }
 
@@ -236,6 +314,15 @@ export default function App() {
           onClick={handleLoad}
         >
           {loading ? "加载中…" : "加载地图"}
+        </button>
+        <button
+          type="button"
+          className="rounded border border-zinc-600 px-3 py-1 text-sm hover:bg-zinc-700 disabled:opacity-50"
+          disabled={!doc || loading}
+          title="把实体编辑结果写回 map.pkg 的 entities.json(M6 修复 P1-6)"
+          onClick={handleSaveEntities}
+        >
+          保存实体
         </button>
         {status && <span className="whitespace-nowrap text-sm text-zinc-300">{status}</span>}
       </header>
@@ -319,14 +406,51 @@ export default function App() {
               brushSize={brushSize}
               regionValue={regionValue}
               onTileInspect={setTileInfo}
+              heightBrushConfig={heightBrushConfig}
+              sprayConfig={sprayConfig}
+              heatmapVisible={heatmapVisible}
+              moveCostVisible={moveCostVisible}
             />
             {(toolMode === "entity" || selectedEntity) && (
               <div className="absolute bottom-[178px] right-3 z-10 w-64">
                 <EntityInspector
                   entity={selectedEntity}
+                  factions={factions}
                   onUpdateOwner={handleUpdateOwner}
+                  onUpdateProps={handleUpdateProps}
                 />
               </div>
+            )}
+            {/* M6 修复(P0-3):势力配置面板挂载(浮动,可折叠)。 */}
+            <div className="absolute right-3 top-3 z-10 flex flex-col items-end gap-1">
+              <button
+                type="button"
+                className="rounded border border-zinc-600 bg-zinc-900/95 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800"
+                onClick={() => setFactionPanelOpen((v) => !v)}
+              >
+                {factionPanelOpen ? "关闭势力面板" : "势力配置"}
+              </button>
+              {factionPanelOpen && (
+                <div className="max-h-[70vh] w-80 overflow-y-auto">
+                  <FactionPanel mapDir={mapDir} onSaved={setFactions} />
+                </div>
+              )}
+            </div>
+            {/* M10: 试玩覆盖层 */}
+            {sandbox.mode === "playtest" && sandbox.snapshot && (
+              <PlaytestOverlay snapshot={sandbox.snapshot} factions={factions} />
+            )}
+            {/* M10: 试玩控制面板 */}
+            {sandbox.mode === "playtest" && sandbox.snapshot && (
+              <PlaytestPanel
+                snapshot={sandbox.snapshot}
+                factions={factions}
+                autoTick={sandbox.autoTick}
+                onToggleTick={() => sandbox.setAutoTick(!sandbox.autoTick)}
+                onStepTick={async () => { await invokeSandboxTick(); await sandbox.refreshSnapshot(); }}
+                onReset={sandbox.reset}
+                onReturnToEdit={sandbox.returnToEdit}
+              />
             )}
             <Minimap
               doc={doc}
@@ -346,6 +470,90 @@ export default function App() {
               />
             )}
           </div>
+            {/* M14-T2: 热力图/移速切换按钮 */}
+            <div className="absolute left-3 bottom-3 z-10 flex flex-col gap-1">
+              <button
+                type="button"
+                className={"rounded border px-2 py-1 text-xs " + (heatmapVisible ? "border-sky-500 bg-sky-600/30 text-sky-200" : "border-zinc-600 bg-zinc-900/95 text-zinc-300 hover:bg-zinc-800")}
+                onClick={() => setHeatmapVisible((v) => !v)}
+              >
+                {"热力图:" + (heatmapVisible ? "开" : "关")}
+              </button>
+              <button
+                type="button"
+                className={"rounded border px-2 py-1 text-xs " + (moveCostVisible ? "border-sky-500 bg-sky-600/30 text-sky-200" : "border-zinc-600 bg-zinc-900/95 text-zinc-300 hover:bg-zinc-800")}
+                onClick={() => setMoveCostVisible((v) => !v)}
+              >
+                {"移速层:" + (moveCostVisible ? "开" : "关")}
+              </button>
+            </div>
+            <ResourceHeatmapLegend visible={heatmapVisible} />
+            {/* M8: 胜利条件面板 */}
+            <div className="absolute left-3 top-3 z-10 flex flex-col gap-1">
+              <button
+                type="button"
+                className="rounded border border-zinc-600 bg-zinc-900/95 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800"
+                onClick={() => setVictoryPanelOpen((v) => !v)}
+              >
+                {victoryPanelOpen ? "关闭胜利面板" : "胜利条件"}
+              </button>
+              {victoryPanelOpen && (
+                <div className="max-h-[70vh] w-80 overflow-y-auto">
+                  <VictoryPanel mapDir={mapDir} />
+                </div>
+              )}
+            </div>
+            {/* M11: 事件编辑器面板 */}
+            <div className="absolute left-3 top-16 z-10 flex flex-col gap-1">
+              <button
+                type="button"
+                className="rounded border border-zinc-600 bg-zinc-900/95 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800"
+                onClick={() => setEventEditorOpen((v) => !v)}
+              >
+                {eventEditorOpen ? "关闭事件编辑" : "事件编辑"}
+              </button>
+              {eventEditorOpen && (
+                <div className="max-h-[70vh] w-80 overflow-y-auto">
+                  <EventEditor mapDir={mapDir} />
+                </div>
+              )}
+            </div>
+            {/* M13: 地图工坊面板 */}
+            <div className="absolute left-3 top-28 z-10 flex flex-col gap-1">
+              <button
+                type="button"
+                className="rounded border border-zinc-600 bg-zinc-900/95 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800"
+                onClick={() => setWorkshopOpen((v) => !v)}
+              >
+                {workshopOpen ? "关闭工坊" : "地图工坊"}
+              </button>
+              {workshopOpen && (
+                <div className="max-h-[70vh] w-80 overflow-y-auto">
+                  <WorkshopPanel />
+                </div>
+              )}
+            </div>
+            {/* M14-T0: 高度笔刷面板 */}
+            {toolMode === "height" && (
+              <div className="absolute right-3 bottom-[178px] z-10 w-64">
+                <HeightBrushPanel config={heightBrushConfig} onChange={setHeightBrushConfig} />
+              </div>
+            )}
+            {/* M14-T1: 资源喷涂面板 */}
+            {toolMode === "spray" && (
+              <div className="absolute right-3 bottom-[178px] z-10 w-64">
+                <ResourceSprayPanel config={sprayConfig} onChange={setSprayConfig} />
+              </div>
+            )}
+            {/* M14-T1: 批量操作对话框 */}
+            {batchDialogOpen && selectionTiles && selectionTiles.length > 0 && (
+              <BatchLevelDialog
+                tileCount={selectionTiles.length}
+                onConfirm={handleBatchConfirm}
+                onCancel={() => setBatchDialogOpen(false)}
+              />
+            )}
+
           <StatusBar status={viewportStatus} tileInfo={tileInfo} />
         </>
       ) : (

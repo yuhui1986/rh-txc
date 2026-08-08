@@ -1,0 +1,12 @@
+﻿*** Begin Patch
+*** Update File: D:\AI\apps\workspace\rh-txc\rh-txc\slg-map-platform\apps\editor\src\components\LayerPanel.tsx
+@@ const LAYER_LABELS: Record<LayerKind, string> = {
+   terrain: "地形",
+   feature: "特征",
+   resource: "资源",
+   region: "区划",
+   entity: "实体",
+   passability: "通行",
++  elevation: "高程",
+ };
+*** End Patch

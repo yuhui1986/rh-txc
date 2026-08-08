@@ -1,4 +1,4 @@
-// 选区覆盖（M1 §6.1/§8.3 矩形拖拽;M2-T2 扩展:魔棒模式 + 已确认选区高亮）。
+﻿// 选区覆盖（M1 §6.1/§8.3 矩形拖拽;M2-T2 扩展:魔棒模式 + 已确认选区高亮）。
 // - rect 模式:左键拖拽起点→终点,虚线框高亮;确认后 onSelectionEnd(rect, additive)。
 // - wand 模式:点击触发 onWandClick(tile, additive)（BFS 由上层 MagicWandTool 完成）。
 // - setHighlightTiles:已确认选区统一按 tile 高亮渲染（矩形/魔棒通用,
@@ -16,7 +16,7 @@ import type { TileCoord, ViewportController } from "./ViewportController";
 const DASH_PX = 12;
 const GAP_PX = 8;
 
-export type SelectionToolMode = "rect" | "wand" | "select" | "entity" | "region";
+export type SelectionToolMode = "rect" | "wand" | "select" | "entity" | "region" | "height" | "spray";
 
 export class SelectionOverlay {
   readonly layer = new Graphics();
@@ -149,7 +149,7 @@ export class SelectionOverlay {
     if (!tile) {
       return;
     }
-    if (this.mode === "region") {
+    if (this.mode === "region" || this.mode === "height" || this.mode === "spray") {
       // M2-T4:区划笔刷,拖拽连续上报 tile,抬起结束一笔。
       this.brushing = true;
       this.onBrushTile?.(tile);
@@ -176,7 +176,7 @@ export class SelectionOverlay {
   };
 
   private onPointerMove = (e: PointerEvent): void => {
-    if (this.mode === "region") {
+    if (this.mode === "region" || this.mode === "height" || this.mode === "spray") {
       if (!this.brushing) {
         return;
       }
@@ -203,7 +203,7 @@ export class SelectionOverlay {
   };
 
   private onPointerUp = (e: PointerEvent): void => {
-    if (this.mode === "region") {
+    if (this.mode === "region" || this.mode === "height" || this.mode === "spray") {
       if (this.brushing) {
         this.brushing = false;
         this.onBrushEnd?.();

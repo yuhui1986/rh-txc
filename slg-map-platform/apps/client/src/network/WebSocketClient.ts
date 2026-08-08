@@ -1,20 +1,23 @@
-// WebSocket 连接管理(M4-T2,设计 §5):连接建立、二进制帧收发、自动重连、心跳保活。
+﻿// WebSocket 连接管理(M4-T2,设计 §5):连接建立、二进制帧收发、自动重连、心跳保活。
 // 传输实现可注入(默认 globalThis.WebSocket,浏览器与 Node 22+ 全局可用),便于测试替换。
 // 消息分派:MapInfo(0x10)/ChunkData(0x11)/EntityData(0x14)/Pong(0xFF);
-// MoveResult(0x12)透传原始 payload 供 T3 解析。
+// MoveResult(0x12)透传原始 payload 供 T3 解析;
+// CityCaptureResult(0x15)为 M7 攻城结算回调。
 
 import {
   MSG,
+  decodeCityCaptureResult,
   decodeEntityData,
   decodeMapInfo,
   decodePong,
+  encodeAttackCity,
   encodeConnect,
   encodeMoveCommand,
   encodePing,
   encodeRequestChunk,
   parseFrames,
 } from "./Protocol";
-import type { Frame, MapInfoPayload } from "./Protocol";
+import type { CityCaptureResultPayload, Frame, MapInfoPayload } from "./Protocol";
 
 /** 连接状态机。 */
 export type ConnectionState = "idle" | "connecting" | "connected" | "reconnecting" | "closed";
@@ -64,6 +67,10 @@ export class WebSocketClient {
   onPong?: (timestampMs: number) => void;
   /** S→C MoveResult(T3 使用):原始 payload。 */
   onMoveResult?: (payload: Uint8Array) => void;
+  /** M6: ChunkUpdate tile增量更新。 */
+  onChunkUpdate?: (cx: number, cy: number, tileData: Uint8Array) => void;
+  /** M7: CityCaptureResult 攻城结算。 */
+  onCityCaptureResult?: (result: CityCaptureResultPayload) => void;
   /** 传输/协议错误。 */
   onError?: (err: Error) => void;
 
@@ -153,6 +160,11 @@ export class WebSocketClient {
   /** 行军命令(§5.2 MoveCommand,T3 使用)。 */
   sendMoveCommand(targetX: number, targetY: number): void {
     this.sendFrame(encodeMoveCommand(targetX, targetY));
+  }
+
+  /** M7 攻城命令(AttackCity 0x05):结算经 onCityCaptureResult 回调。 */
+  sendAttackCity(x: number, y: number, attackPower: number): void {
+    this.sendFrame(encodeAttackCity(x, y, attackPower));
   }
 
   /** 发送心跳 Ping;返回回显时间戳(服务端原样回 Pong)。 */
@@ -274,6 +286,18 @@ export class WebSocketClient {
           break;
         case MSG.MoveResult:
           this.onMoveResult?.(frame.payload);
+          break;
+        case MSG.ChunkUpdate: {
+          if (frame.payload.length >= 4) {
+            const dv = new DataView(frame.payload.buffer, frame.payload.byteOffset, frame.payload.byteLength);
+            const cx = dv.getUint16(0, true);
+            const cy = dv.getUint16(2, true);
+            this.onChunkUpdate?.(cx, cy, frame.payload.subarray(4));
+          }
+          break;
+        }
+        case MSG.CityCaptureResult:
+          this.onCityCaptureResult?.(decodeCityCaptureResult(frame.payload));
           break;
         case MSG.Pong: {
           const ts = decodePong(frame.payload);

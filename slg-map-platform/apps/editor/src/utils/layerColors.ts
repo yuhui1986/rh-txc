@@ -1,4 +1,4 @@
-// 各图层颜色映射(M2 §4.3)。返回 null 表示该 tile 在此图层透明。
+﻿// 各图层颜色映射(M2 §4.3)。返回 null 表示该 tile 在此图层透明。
 
 /** RGBA 中的 RGB 24 位值 + alpha(0–1)。 */
 export interface LayerColor {
@@ -107,3 +107,22 @@ export const FEATURE_NAMES = ["无", "密林", "沼泽", "礁石", "滩涂"];
 
 /** resource 值名称(§4.3,T0b 填充值选择用)。 */
 export const RESOURCE_NAMES = ["无", "木", "铁", "石", "粮"];
+/** elevation(u8):0=深蓝(低海拔),128=绿色(中),255=白色(高海拔)。M14 §4.3 */
+export function elevationColor(value: number): number {
+  const v = Math.max(0, Math.min(255, value));
+  if (v <= 128) {
+    // 0(深蓝 0x00008b) → 128(绿色 0x00aa00)
+    const t = v / 128;
+    const r = Math.round(0 + t * 0);
+    const g = Math.round(0 + t * 170);
+    const b = Math.round(139 + t * (0 - 139));
+    return (r << 16) | (g << 8) | b;
+  } else {
+    // 128(绿色 0x00aa00) → 255(白色 0xffffff)
+    const t = (v - 128) / 127;
+    const r = Math.round(0 + t * 255);
+    const g = Math.round(170 + t * (255 - 170));
+    const b = Math.round(0 + t * 255);
+    return (r << 16) | (g << 8) | b;
+  }
+}

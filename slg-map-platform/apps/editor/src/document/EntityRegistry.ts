@@ -1,4 +1,4 @@
-/**
+﻿/**
  * M2-T1: 实体类型注册表（设计文档 §5.2,逐条落地）。
  * 占位尺寸均为"最小可用"假设;后续任务可按需扩展。
  */
@@ -58,4 +58,18 @@ export const ENTITY_REGISTRY: Record<string, EntityTypeDef> = {
   special_event_zone: { kind: EntityKind.Special, key: "special_event_zone", label: "事件区域", footprint: fp(8, 8), color: 0xf43f5e, icon: "star" },
   special_quest_marker: { kind: EntityKind.Special, key: "special_quest_marker", label: "任务标记", footprint: fp(1, 1), color: 0xfde047, icon: "scroll" },
   special_landmark: { kind: EntityKind.Special, key: "special_landmark", label: "地标", footprint: fp(4, 4), color: 0x0ea5e9, icon: "monument" },
+  // ── M6 原生实体(map-core EntityKind;entities.json 加载/保存用) ──
+  main_city: { kind: EntityKind.MainCity, key: "main_city", label: "主城", footprint: fp(2, 2), color: 0xffd700, icon: "castle" },
+  sub_city: { kind: EntityKind.SubCity, key: "sub_city", label: "副城", footprint: fp(2, 2), color: 0xffa500, icon: "castle" },
+  npc_city: { kind: EntityKind.NpcCity, key: "npc_city", label: "NPC 城", footprint: fp(2, 2), color: 0xcd7f32, icon: "castle" },
+  pass: { kind: EntityKind.Pass, key: "pass", label: "关隘", footprint: fp(1, 1), color: 0x8b4513, icon: "mountain" },
+  ferry: { kind: EntityKind.Ferry, key: "ferry", label: "渡口", footprint: fp(1, 1), color: 0x00ced1, icon: "flag" },
+  bandit: { kind: EntityKind.Bandit, key: "bandit", label: "匪帮", footprint: fp(1, 1), color: 0xdc143c, icon: "skull" },
+  resource: { kind: EntityKind.Resource, key: "resource", label: "资源点", footprint: fp(1, 1), color: 0x32cd32, icon: "tree" },
+  spawn: { kind: EntityKind.Spawn, key: "spawn", label: "出生点", footprint: fp(1, 1), color: 0xba55d3, icon: "portal" },
+  // -- M7 City Levels --
+  city_county: { kind: EntityKind.CityCounty, key: "city_county", label: "County", footprint: fp(1, 1), color: 0x888888, icon: "castle" },
+  city_prefecture: { kind: EntityKind.CityPrefecture, key: "city_prefecture", label: "Prefecture", footprint: fp(2, 2), color: 0x4488cc, icon: "castle" },
+  city_state_capital: { kind: EntityKind.CityStateCapital, key: "city_state_capital", label: "State Capital", footprint: fp(3, 3), color: 0xcc8844, icon: "castle" },
+  city_luoyang: { kind: EntityKind.CityLuoyang, key: "city_luoyang", label: "Luoyang", footprint: fp(3, 3), color: 0xffd700, icon: "crown" },
 };

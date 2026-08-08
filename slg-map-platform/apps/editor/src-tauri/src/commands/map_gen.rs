@@ -161,6 +161,8 @@ pub struct ExportSummary {
     pub manifest_path: String,
     pub entities_path: String,
     pub regions_path: String,
+    /// M6 §8:导出恒生成的 factions.json 路径(P2 透传)。
+    pub factions_path: String,
     pub minimap_path: String,
     pub warnings: Vec<String>,
 }
@@ -190,6 +192,7 @@ pub fn export_map(
         manifest_path: result.manifest_path,
         entities_path: result.entities_path,
         regions_path: result.regions_path,
+        factions_path: result.factions_path,
         minimap_path: result.minimap_path,
         warnings: result.warnings,
     })

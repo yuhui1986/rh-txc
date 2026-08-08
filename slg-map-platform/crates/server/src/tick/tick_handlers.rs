@@ -1,6 +1,6 @@
 //! Tick 处理器(M5 详细设计 §7.2)。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use tokio::sync::RwLock;
@@ -15,8 +15,13 @@ use crate::persistence::event_log::{log_event, GameEvent};
 use crate::persistence::sqlite::{lock_db, DbPool};
 use crate::state::chunk_cache::ChunkCache;
 use crate::state::game_state::{GameCommand, GameState};
+use crate::systems::event_engine::tick_events;
+use crate::systems::garrison::{tick_garrison, tick_territory_expansion};
 use crate::systems::movement::{process_move, MoveResult};
-use crate::systems::occupation::{process_occupy, OccupyResult};
+use crate::systems::occupation::{
+    process_city_capture, process_occupy, CityCaptureResult, OccupyResult,
+};
+use crate::systems::victory::check_victory;
 
 /// 单 tick 处理:tick += 1 → 消费命令队列 → 行军推进。
 ///
@@ -35,15 +40,54 @@ pub async fn process_tick(
     let mut state = state.write().await;
     state.tick += 1;
 
+    // M11: AI 决策(§6.2)——在处理玩家命令前执行 AI 决策。
+    {
+        let _ai_results = crate::systems::ai_tick::tick_ai(&mut state, chunk_cache);
+        // AI 结果后续由战报模块消费(T3)。
+    }
+
     // 1. 处理待处理命令
     let commands = std::mem::take(&mut state.pending_commands);
     for cmd in commands {
         match cmd {
             GameCommand::Occupy { player_id, x, y } => {
+                // M6 修复(审查报告问题 #4):跨势力占地需落库 faction_occupy。
+                // 先读旧归属与双方势力,再执行占地,成功后判定是否跨势力。
+                let old_owner = state.occupations.get_owner(x, y);
+                let old_faction_id = if old_owner != 0 {
+                    state
+                        .players
+                        .get(&old_owner)
+                        .map(|p| p.faction_id)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                let new_faction_id = state
+                    .players
+                    .get(&player_id)
+                    .map(|p| p.faction_id)
+                    .unwrap_or(0);
                 let result = process_occupy(&mut state, chunk_cache, player_id, x, y);
                 if result == OccupyResult::Success {
                     push_chunk_update(&state, net, player_id, x, y);
                     log_event_if(db, state.tick, GameEvent::Occupy { player_id, x, y });
+                    // M6 审查 #7 修正:faction_occupy 仅记录"从其他玩家手中跨势力夺取";
+                    // 占领无主地(old_owner == 0)由 Occupy 事件覆盖,不算跨势力事件。
+                    if old_owner != 0 && old_owner != player_id && old_faction_id != new_faction_id
+                    {
+                        log_event_if(
+                            db,
+                            state.tick,
+                            GameEvent::FactionOccupy {
+                                player_id,
+                                x,
+                                y,
+                                old_faction_id,
+                                new_faction_id,
+                            },
+                        );
+                    }
                 }
             }
             GameCommand::Move {
@@ -54,20 +98,119 @@ pub async fn process_tick(
                 let result = process_move(&mut state, chunk_cache, player_id, target_x, target_y);
                 push_move_result(&state, net, player_id, result);
             }
+            GameCommand::AttackCity {
+                player_id,
+                x,
+                y,
+                attack_power,
+            } => {
+                // M7 修复(审查报告问题 #2/#3):城池占领接入生产路径。
+                // 按 footprint 覆盖检测命中实体(i32 算术防溢出)。
+                let faction_id = state
+                    .players
+                    .get(&player_id)
+                    .map(|p| p.faction_id)
+                    .unwrap_or(0);
+                let hit = state.entities.iter().position(|e| {
+                    e.footprint.iter().any(|(dx, dy)| {
+                        i32::from(e.x) + i32::from(*dx) == i32::from(x)
+                            && i32::from(e.y) + i32::from(*dy) == i32::from(y)
+                    })
+                });
+                let msg = match hit {
+                    Some(idx) => {
+                        let entity_id = state.entities[idx].id;
+                        let old_owner = state.entities[idx].owner;
+                        let result = process_city_capture(
+                            &mut state.entities[idx],
+                            faction_id,
+                            attack_power,
+                        );
+                        // 易主 → city_capture 事件 + 日志。
+                        let new_owner = state.entities[idx].owner;
+                        if old_owner != new_owner {
+                            tracing::info!(
+                                "city capture: player {player_id} (faction {new_owner}) took city {entity_id} at ({x}, {y}) from faction {old_owner}"
+                            );
+                            log_event_if(
+                                db,
+                                state.tick,
+                                GameEvent::CityCapture {
+                                    player_id,
+                                    x,
+                                    y,
+                                    old_faction_id: old_owner,
+                                    new_faction_id: new_owner,
+                                },
+                            );
+                        }
+                        let entity = &state.entities[idx];
+                        let hp = parse_prop_u32(entity, "hp");
+                        let garrison = parse_prop_u32(entity, "garrison");
+                        ServerMessage::CityCaptureResult {
+                            entity_id,
+                            result: city_capture_result_code(result),
+                            hp,
+                            garrison,
+                            owner: entity.owner,
+                        }
+                    }
+                    None => ServerMessage::CityCaptureResult {
+                        entity_id: 0,
+                        result: city_capture_result_code(CityCaptureResult::NotCity),
+                        hp: 0,
+                        garrison: 0,
+                        owner: 0,
+                    },
+                };
+                push_city_capture_result(&state, net, player_id, msg);
+            }
         }
     }
 
     // 行军推进:每 tick 一步(§9);到达时记录 move 事件。
-    advance_movements(&mut state, db);
+    advance_movements(&mut state, chunk_cache, db);
+
+    // 4. M7: 守军恢复
+    tick_garrison(&mut state);
+
+    // 5. M7: 势力范围扩张(审查 #9:写入 faction_territory,不再污染 occupations);
+    //    新归属 tile 广播 ChunkUpdate 给全部在线连接(owner=faction_id)。
+    let expanded = tick_territory_expansion(&mut state, chunk_cache);
+    broadcast_territory_updates(net, &expanded);
 
     // 2. AOI 更新:进入新 chunk → 推送新增可见 chunk(§12,T5)。
     update_aoi(&mut state, chunk_cache, config, net);
+
+    // 6. M8: 胜利条件检查(禁令 5:仅 game_over 为 None 时执行)。
+    if state.game_over.is_none() {
+        if let Some(info) = check_victory(&state, chunk_cache) {
+            tracing::info!(
+                "Game over: Faction {} wins ({})",
+                info.winner_faction_id,
+                info.condition
+            );
+            state.game_over = Some(info);
+        }
+    }
+
+    // 7. M8: 事件引擎检查
+    if state.game_over.is_none() {
+        let event_results = tick_events(&mut state, chunk_cache);
+        for result in &event_results {
+            tracing::info!("Event action executed: {:?}", result);
+        }
+    }
 
     // 3. 快照检查:由 run_tick_loop 墙钟计时(T4)
 }
 
 /// 占地成功后向该玩家连接推送 ChunkUpdate(§10.4)。
 /// tile_data = [(local_x: u8, local_y: u8, owner: u32 LE)](见 protocol 模块头)。
+///
+/// M6 修复(审查报告问题 #5):owner 语义为 **faction_id**(M6 §7.2:
+/// "ChunkUpdate 的 owner 字段即 faction_id"),客户端按 id→color 查表着色;
+/// 无势力玩家占地 owner=0,客户端不覆盖。布局保持 6 字节/tile 不变。
 fn push_chunk_update(
     state: &GameState,
     net: Option<&ConnectionRegistry>,
@@ -79,12 +222,17 @@ fn push_chunk_update(
     let Some(conn) = connection_of_player(state, player_id) else {
         return;
     };
+    let faction_id = state
+        .players
+        .get(&player_id)
+        .map(|p| p.faction_id)
+        .unwrap_or(0);
     let cx = x / CHUNK_SIZE;
     let cy = y / CHUNK_SIZE;
     let mut tile_data = Vec::with_capacity(6);
     tile_data.push((x % CHUNK_SIZE) as u8); // chunk 内局部坐标 < 64,u8 安全
     tile_data.push((y % CHUNK_SIZE) as u8);
-    tile_data.extend_from_slice(&player_id.to_le_bytes());
+    tile_data.extend_from_slice(&u32::from(faction_id).to_le_bytes());
     if !registry.send_to(conn, ServerMessage::ChunkUpdate { cx, cy, tile_data }) {
         tracing::debug!("ChunkUpdate dropped: conn {conn} no longer registered");
     }
@@ -120,6 +268,65 @@ fn push_move_result(
 /// 玩家当前绑定的连接 id(离线玩家返回 None,不推送)。
 fn connection_of_player(state: &GameState, player_id: u32) -> Option<u64> {
     state.players.get(&player_id).and_then(|p| p.connection_id)
+}
+
+/// CityCaptureResult → 协议 result 码(模块头:0=Captured, 1=Defended,
+/// 2=AlreadyOwned, 3=DestroyedAndCapped, 4=NotCity)。
+fn city_capture_result_code(result: CityCaptureResult) -> u8 {
+    match result {
+        CityCaptureResult::Captured => 0,
+        CityCaptureResult::Defended => 1,
+        CityCaptureResult::AlreadyOwned => 2,
+        CityCaptureResult::DestroyedAndCapped => 3,
+        CityCaptureResult::NotCity => 4,
+    }
+}
+
+/// 读取实体数值属性(缺省/非法 → 0)。
+fn parse_prop_u32(entity: &map_core::Entity, key: &str) -> u32 {
+    entity
+        .props
+        .get(key)
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+/// 城池攻击结算后向攻击者连接推送 CityCaptureResult(M7,仿 push_chunk_update)。
+fn push_city_capture_result(
+    state: &GameState,
+    net: Option<&ConnectionRegistry>,
+    player_id: u32,
+    msg: ServerMessage,
+) {
+    let Some(registry) = net else { return };
+    let Some(conn) = connection_of_player(state, player_id) else {
+        return;
+    };
+    if !registry.send_to(conn, msg) {
+        tracing::debug!("CityCaptureResult dropped: conn {conn} no longer registered");
+    }
+}
+
+/// 领地扩张后向所有在线连接广播 ChunkUpdate(M7 §5.3):按 chunk 分组,
+/// 6 字节/tile(local_x, local_y, owner=faction_id u32 LE),复用 §10.4 布局。
+fn broadcast_territory_updates(net: Option<&ConnectionRegistry>, changed: &[(u16, u16, u16)]) {
+    let Some(registry) = net else { return };
+    if changed.is_empty() || registry.is_empty() {
+        return;
+    }
+    let mut by_chunk: HashMap<(u16, u16), Vec<u8>> = HashMap::new();
+    for &(x, y, faction_id) in changed {
+        let entry = by_chunk
+            .entry((x / CHUNK_SIZE, y / CHUNK_SIZE))
+            .or_default();
+        entry.push((x % CHUNK_SIZE) as u8);
+        entry.push((y % CHUNK_SIZE) as u8);
+        entry.extend_from_slice(&u32::from(faction_id).to_le_bytes());
+    }
+    for ((cx, cy), tile_data) in by_chunk {
+        let sent = registry.broadcast(&ServerMessage::ChunkUpdate { cx, cy, tile_data });
+        tracing::debug!("territory broadcast chunk ({cx}, {cy}) to {sent} conns");
+    }
 }
 
 /// AOI 更新(§7.2 步骤 2、§12):玩家进入新 chunk 时,推送新增可见 chunk 的
@@ -177,18 +384,34 @@ fn update_aoi(
 /// 所有行军中玩家前进一步(禁令 9:不重算路径,只消费已存路径)。
 ///
 /// `db` 传入时:玩家到达目的地记录 move 事件(§11.3,x/y = 目的地)。
-pub fn advance_movements(state: &mut GameState, db: Option<&DbPool>) {
+pub fn advance_movements(state: &mut GameState, chunk_cache: &ChunkCache, db: Option<&DbPool>) {
+    const BASE_SPEED: u16 = 100;
+    const MAX_MOVE_POINTS: u16 = 200;
     let tick = state.tick;
     for player in state.players.values_mut() {
-        if let Some((x, y)) = player.current_path.pop_front() {
+        player.move_points = player
+            .move_points
+            .saturating_add(BASE_SPEED)
+            .min(MAX_MOVE_POINTS);
+        while player.move_points > 0 {
+            let Some(&(nx, ny)) = player.current_path.front() else {
+                break;
+            };
+            let terrain = chunk_cache.get_terrain(nx, ny);
+            let mc = map_core::move_cost::compute_move_cost(terrain, 0);
+            if mc == 0 || mc > player.move_points {
+                break;
+            }
+            player.move_points -= mc;
+            player.current_path.pop_front();
             let from = (player.x, player.y);
-            player.x = x;
-            player.y = y;
+            player.x = nx;
+            player.y = ny;
             if player.current_path.is_empty() {
                 let event = GameEvent::Move {
                     player_id: player.id,
                     from,
-                    to: (x, y),
+                    to: (nx, ny),
                 };
                 if let Some(db) = db {
                     let conn = lock_db(db);
@@ -196,7 +419,7 @@ pub fn advance_movements(state: &mut GameState, db: Option<&DbPool>) {
                         tracing::warn!("event log failed: {e}");
                     }
                 }
-                tracing::info!("Player {} arrived at ({}, {})", player.id, x, y);
+                tracing::info!("Player {} arrived at ({}, {})", player.id, nx, ny);
             }
         }
     }
@@ -293,6 +516,8 @@ mod tests {
     }
 
     /// 占地成功 → ChunkUpdate 推送到玩家连接(§10.4)。
+    ///
+    /// M6 修复(审查报告问题 #5):owner = 占地玩家的 **faction_id**。
     #[tokio::test]
     async fn process_tick_pushes_chunk_update_on_occupy() {
         let (_tmp, state, cache) = setup().await;
@@ -302,6 +527,7 @@ mod tests {
         {
             let mut s = state.write().await;
             let mut p = Player::new(1, "p1", 0, 0);
+            p.faction_id = 3;
             online_player(&mut p, 42);
             s.players.insert(1, p);
             s.pending_commands.push(GameCommand::Occupy {
@@ -331,12 +557,131 @@ mod tests {
                 assert_eq!(tile_data[1], 4, "local_y");
                 assert_eq!(
                     u32::from_le_bytes([tile_data[2], tile_data[3], tile_data[4], tile_data[5]]),
-                    1,
-                    "owner = 占地玩家"
+                    3,
+                    "owner = 占地玩家的 faction_id(M6 §7.2)"
                 );
             }
             other => panic!("expected ChunkUpdate, got {other:?}"),
         }
+    }
+
+    /// M6 §7.2:无势力玩家占地 → owner=0(客户端不覆盖)。
+    #[tokio::test]
+    async fn process_tick_chunk_update_owner_zero_without_faction() {
+        let (_tmp, state, cache) = setup().await;
+        let registry = ConnectionRegistry::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        registry.register(42, tx);
+        {
+            let mut s = state.write().await;
+            let mut p = Player::new(1, "p1", 0, 0);
+            online_player(&mut p, 42);
+            s.players.insert(1, p);
+            s.pending_commands.push(GameCommand::Occupy {
+                player_id: 1,
+                x: 6,
+                y: 6,
+            });
+        }
+        process_tick(
+            &state,
+            &cache,
+            &ServerConfig::default(),
+            Some(&registry),
+            None,
+        )
+        .await;
+        match rx.try_recv().expect("应推送 ChunkUpdate") {
+            ServerMessage::ChunkUpdate { tile_data, .. } => {
+                assert_eq!(
+                    u32::from_le_bytes([tile_data[2], tile_data[3], tile_data[4], tile_data[5]]),
+                    0,
+                    "无势力玩家 → owner=0"
+                );
+            }
+            other => panic!("expected ChunkUpdate, got {other:?}"),
+        }
+    }
+
+    /// M6 修复(审查报告问题 #4):跨势力占地在 tick 层落库 faction_occupy
+    /// (含 old/new faction_id);同势力抢占被拒绝且不产生事件。
+    #[tokio::test]
+    async fn process_tick_logs_faction_occupy_event() {
+        let (_tmp, state, cache) = setup().await;
+        let db_dir = tempfile::tempdir().expect("db tempdir");
+        let db = crate::persistence::sqlite::open_db(
+            db_dir.path().join("game.db").to_str().expect("utf8"),
+        )
+        .expect("open db");
+        {
+            let mut s = state.write().await;
+            s.factions.insert(
+                1,
+                crate::state::faction::FactionState {
+                    id: 1,
+                    name: "魏".to_owned(),
+                    color: [52, 73, 134],
+                    resources: map_core::FactionResources::default(),
+                    ai_blueprint: map_core::AiBlueprint::None,
+                    diplomacy: std::collections::HashMap::new(),
+                    players: vec![1],
+                    controlled_tiles: 0,
+                },
+            );
+            s.factions.insert(
+                2,
+                crate::state::faction::FactionState {
+                    id: 2,
+                    name: "吴".to_owned(),
+                    color: [180, 50, 50],
+                    resources: map_core::FactionResources::default(),
+                    ai_blueprint: map_core::AiBlueprint::None,
+                    diplomacy: std::collections::HashMap::new(),
+                    players: vec![2],
+                    controlled_tiles: 0,
+                },
+            );
+            let mut p1 = Player::new(1, "p1", 0, 0);
+            p1.faction_id = 1;
+            let mut p2 = Player::new(2, "p2", 0, 0);
+            p2.faction_id = 2;
+            s.players.insert(1, p1);
+            s.players.insert(2, p2);
+            // tick 1:玩家 1 占地 (10, 10)。
+            s.pending_commands.push(GameCommand::Occupy {
+                player_id: 1,
+                x: 10,
+                y: 10,
+            });
+        }
+        process_tick(&state, &cache, &ServerConfig::default(), None, Some(&db)).await;
+        {
+            let mut s = state.write().await;
+            // tick 2:跨势力玩家 2 夺取 (10, 10)。
+            s.pending_commands.push(GameCommand::Occupy {
+                player_id: 2,
+                x: 10,
+                y: 10,
+            });
+        }
+        process_tick(&state, &cache, &ServerConfig::default(), None, Some(&db)).await;
+        assert_eq!(
+            state.read().await.occupations.get_owner(10, 10),
+            2,
+            "跨势力夺取生效"
+        );
+        let conn = crate::persistence::sqlite::lock_db(&db);
+        let (count, old_f, new_f): (i64, Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT COUNT(*), MIN(old_faction_id), MIN(new_faction_id)
+                 FROM event_log WHERE event_type = 'faction_occupy'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("query");
+        assert_eq!(count, 1, "跨势力占地记录一条 faction_occupy");
+        assert_eq!(old_f, Some(1));
+        assert_eq!(new_f, Some(2));
     }
 
     /// 占地失败(不可通行)不推送;离线玩家不推送。
@@ -420,17 +765,19 @@ mod tests {
 
     #[test]
     fn advance_movements_one_step_per_call() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cache = build_runtime(tmp.path(), 1, 1, &[]);
         let mut state = GameState::new(1, 1);
         let mut p = Player::new(1, "p1", 0, 0);
         p.current_path = [(1, 0), (2, 0), (3, 0)].into();
         state.players.insert(1, p);
-        advance_movements(&mut state, None);
+        advance_movements(&mut state, &cache, None);
         assert_eq!((state.players[&1].x, state.players[&1].y), (1, 0));
-        advance_movements(&mut state, None);
+        advance_movements(&mut state, &cache, None);
         assert_eq!((state.players[&1].x, state.players[&1].y), (2, 0));
-        advance_movements(&mut state, None);
+        advance_movements(&mut state, &cache, None);
         assert_eq!((state.players[&1].x, state.players[&1].y), (3, 0));
-        advance_movements(&mut state, None);
+        advance_movements(&mut state, &cache, None);
         assert_eq!(
             (state.players[&1].x, state.players[&1].y),
             (3, 0),

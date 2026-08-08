@@ -88,7 +88,7 @@ describe("WebSocketClient × 模拟服务端", () => {
     };
     client.connect(7);
     await waitFor(() => info);
-    expect(info).toEqual({ width: 128, height: 64, chunksX: 2, chunksY: 1 });
+    expect(info).toEqual({ width: 128, height: 64, chunksX: 2, chunksY: 1, factions: [] });
     expect(client.connectionState).toBe("connected");
     client.close();
     expect(client.connectionState).toBe("closed");

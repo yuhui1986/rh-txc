@@ -56,7 +56,7 @@ describe("Protocol 帧编解码", () => {
   });
 
   it("MapInfo 往返:width/height/chunks_x/chunks_y", () => {
-    const info = { width: 2048, height: 1536, chunksX: 32, chunksY: 24 };
+    const info = { width: 2048, height: 1536, chunksX: 32, chunksY: 24, factions: [] };
     const { frames } = parseFrames(encodeMapInfo(info));
     expect(frames).toHaveLength(1);
     expect(frames[0].type).toBe(MSG.MapInfo);
@@ -123,7 +123,7 @@ describe("parseFrames 流式解析", () => {
   });
 
   it("长度字段超过剩余字节时等待后续数据", () => {
-    const frame = encodeMapInfo({ width: 1, height: 2, chunksX: 3, chunksY: 4 });
+    const frame = encodeMapInfo({ width: 1, height: 2, chunksX: 3, chunksY: 4, factions: [] });
     const partial = frame.subarray(0, 5); // type + len + 2 字节 payload
     const { frames, consumed } = parseFrames(partial);
     expect(frames).toHaveLength(0);

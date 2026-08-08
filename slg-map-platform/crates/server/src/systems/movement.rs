@@ -20,7 +20,7 @@ use crate::state::chunk_cache::ChunkCache;
 use crate::state::game_state::GameState;
 
 /// 行军结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub enum MoveResult {
     PathFound(Vec<(u16, u16)>),
     NoPath,
@@ -65,7 +65,19 @@ pub fn process_move(
         manifest.height,
     );
     let flags = build_region_flags(chunk_cache, rx, ry, rw, rh);
-    match find_path_region(rx, ry, rw, rh, &flags, start_x, start_y, target_x, target_y) {
+    match find_path_region(
+        rx,
+        ry,
+        rw,
+        rh,
+        &flags,
+        start_x,
+        start_y,
+        target_x,
+        target_y,
+        &[],
+        &[],
+    ) {
         Ok(flat) => {
             // flat = [x0,y0,x1,y1,...] 含起点;存储/返回去掉起点的步进序列。
             let steps: Vec<(u16, u16)> =

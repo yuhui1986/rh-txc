@@ -1,0 +1,7 @@
+*** Begin Patch
+*** Update File: D:\AI\apps\workspace\rh-txc\rh-txc\slg-map-platform\apps\editor\src\components\LayerPanel.tsx
+@@ const LAYER_LABELS
+   passability: "通行",
++  elevation: "高程",
+ };
+*** End Patch

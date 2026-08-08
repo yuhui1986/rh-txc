@@ -1,11 +1,11 @@
-// PixiJS 画布(M4-T1~T5):WASM 初始化、WebSocket 连接(§5.3)、图层栈(§6.1)、
+﻿// PixiJS 画布(M4-T1~T5):WASM 初始化、WebSocket 连接(§5.3)、图层栈(§6.1)、
 // 视口流式渲染(§6.2)、EntityData 实体层更新(§6.4)、右键寻路行军(§7)、迷雾(§6.3)、
 // 小地图(§9-T5,复用 M2 方案)。
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Application, Container, Graphics } from "pixi.js";
 import type { Ticker } from "pixi.js";
-import { ChunkRenderer, TILE_PX } from "../canvas/ChunkRenderer";
+import { CHUNK_SIZE, ChunkRenderer, TILE_PX } from "../canvas/ChunkRenderer";
 import { ViewportController } from "../canvas/ViewportController";
 import { ChunkLoader, WebSocketChunkSource } from "../game/ChunkLoader";
 import { PathFinder } from "../game/PathFinder";
@@ -14,6 +14,8 @@ import type { ConnectionState } from "../network/WebSocketClient";
 import { initWasm } from "../wasm/map_core";
 import type { Entity, EntityKind } from "../wasm/map_core";
 import { PathOverlay } from "./PathOverlay";
+import { FactionOverlay } from "../canvas/FactionOverlay";
+import { CityOverlay } from "../canvas/CityOverlay";
 import { FOG_CELL, FogRenderer } from "../canvas/FogRenderer";
 import { FogOfWar } from "../game/FogOfWar";
 import { Minimap } from "./Minimap";
@@ -34,6 +36,11 @@ const ENTITY_KIND_COLORS: Record<EntityKind, number> = {
   bandit: 0xdc143c, // 匪帮 — 绯红
   resource: 0x32cd32, // 资源点 — 绿
   spawn: 0xba55d3, // 出生点 — 紫
+  // M7 新增城池等级
+  county: 0x888888, // 县城 — 灰
+  prefecture: 0x4488cc, // 郡城 — 蓝
+  state_capital: 0xcc8844, // 州府 — 橙棕
+  luoyang: 0xffd700, // 洛阳 — 金
 };
 
 /** 把实体按 footprint 铺成占位色块(§6.4)。 */
@@ -215,6 +222,8 @@ export default function GameCanvas() {
     let entityLayer: Container | null = null;
     let playerLayer: Container | null = null;
     let pathOverlay: PathOverlay | null = null;
+      let factionOverlay: FactionOverlay | null = null;
+      let cityOverlay: CityOverlay | null = null;
     let playerMarker: Graphics | null = null;
     let finder: PathFinder | null = null;
     let fog: FogOfWar | null = null;
@@ -421,6 +430,10 @@ export default function GameCanvas() {
       chunkRenderer = new ChunkRenderer(app);
       chunkLayer.addChild(chunkRenderer.layer);
       pathOverlay = new PathOverlay(pathLayer);
+      factionOverlay = new FactionOverlay();
+        cityOverlay = new CityOverlay();
+      fogLayer.addChild(factionOverlay.container);
+      fogLayer.addChild(cityOverlay.container);
 
       // WebSocket 流程(§5.3):Connect -> MapInfo -> 按视口 RequestChunk 拉取。
       client.onMapInfo = (info) => {
@@ -494,9 +507,37 @@ export default function GameCanvas() {
           // 迷雾重置后重新应用迷雾裁剪(M4 性能修复)。
           loader?.update(controller.getRect());
         }
+        // M6: 设置势力颜色映射
+        if (factionOverlay && info.factions.length > 0) {
+          factionOverlay.setFactions(info.factions);
+        }
+        // M7 fix #15: 城池描边也需要势力色板(owner 归属按势力着色)。
+        if (cityOverlay) {
+          cityOverlay.setFactions(info.factions);
+        }
         setMapReady(true);
       };
+      // M6: ChunkUpdate → 更新势力覆盖层
+      client.onChunkUpdate = (cx, cy, tileData) => {
+        if (disposed || !factionOverlay) return;
+        // M6 §7.2 tile_data 布局:[local_x:u8, local_y:u8, owner:u32 LE, ...] 每 tile 6 字节;
+        // owner 即占地玩家的 faction_id(无势力为 0),全局坐标 = chunk 原点 + 局部坐标。
+        const dv = new DataView(tileData.buffer, tileData.byteOffset, tileData.byteLength);
+        let off = 0;
+        while (off + 6 <= tileData.length) {
+          const gx = cx * CHUNK_SIZE + tileData[off];
+          const gy = cy * CHUNK_SIZE + tileData[off + 1];
+          const owner = dv.getUint32(off + 2, true);
+          factionOverlay.setTileOwner(gx, gy, owner);
+          off += 6;
+        }
+      };
+
       client.onEntityData = (entities) => {
+        // M7: 更新城池覆盖层
+        if (cityOverlay) {
+          cityOverlay.updateEntities(entities as Entity[]);
+        }
         if (disposed) {
           return;
         }
@@ -521,6 +562,25 @@ export default function GameCanvas() {
           pathOverlay?.clear();
           showToast("服务器拒绝了本次行军");
         }
+      };
+      // M7 fix #13/#14: 攻城结算 → 按 entity_id 更新本地实体状态与城池覆盖层。
+      client.onCityCaptureResult = (result) => {
+        if (disposed) {
+          return;
+        }
+        const ent = entityMap.get(result.entityId);
+        if (ent) {
+          ent.owner = result.owner;
+          ent.props = {
+            ...ent.props,
+            hp: String(result.hp),
+            garrison: String(result.garrison),
+          };
+          cityOverlay?.updateEntity(ent);
+          redrawEntities();
+        }
+        const labels = ["占领成功", "防守成功", "已是己方城池", "城池摧毁并占领", "目标不是城池"];
+        showToast(`攻城结算:${labels[result.result] ?? `未知(${result.result})`}`);
       };
       client.onError = (err) => {
         console.error("[GameCanvas] WebSocket 错误:", err);
@@ -568,6 +628,8 @@ export default function GameCanvas() {
       minimap?.destroy();
       fogRenderer?.destroy();
       pathOverlay?.destroy();
+      factionOverlay?.destroy();
+      cityOverlay?.destroy();
       controller?.destroy();
       loader?.dispose();
       chunkRenderer?.destroy();

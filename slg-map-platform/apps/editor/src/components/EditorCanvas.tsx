@@ -1,4 +1,4 @@
-// PixiJS 画布宿主组件（M1 §6/§7/§8,M2 §4 多图层,M2-T2 选区流）:
+﻿// PixiJS 画布宿主组件（M1 §6/§7/§8,M2 §4 多图层,M2-T2 选区流）:
 // React 只负责挂载,PixiJS 对象在 useEffect 中创建、cleanup 中销毁（§11 禁令 8）。
 
 import { useEffect, useRef, useState } from "react";
@@ -30,11 +30,17 @@ import type {
   TileRect,
 } from "../document/MapDocument";
 import { MagicWandTool } from "../tools/MagicWandTool";
+import type { HeightBrushConfig } from "../tools/HeightBrushTool";
+import { HeightBrushTool } from "../tools/HeightBrushTool";
+import { HeightCommand } from "../document/HeightCommand";
+import type { ResourceSprayConfig } from "../tools/ResourceSprayTool";
+import { ResourceSprayTool } from "../tools/ResourceSprayTool";
+import { ResourceCommand } from "../document/ResourceCommand";
 import { PointSelectTool } from "../tools/PointSelectTool";
 import { CHUNK_SIZE } from "../utils/constants";
 
 /** M2-T2:选择工具模式（矩形选择 / 魔棒）。 */
-export type ToolMode = "rect" | "wand" | "select" | "entity" | "region";
+export type ToolMode = "rect" | "wand" | "select" | "entity" | "region" | "height" | "spray";
 
 /** M2-T1/T2:App 层经注册获得的命令式 API（重绘必须经由内部 PixiApp）。 */
 export interface EditorApi {
@@ -82,6 +88,14 @@ interface EditorCanvasProps {
   regionValue?: number;
   /** M2-T6:点选模式显示活跃层 tile 值(null = 清除)。 */
   onTileInspect?: (info: string | null) => void;
+  /** M14-T0:高度笔刷配置。 */
+  heightBrushConfig?: HeightBrushConfig;
+  /** M14-T1:资源喷涂配置。 */
+  sprayConfig?: ResourceSprayConfig;
+  /** M14-T2:热力图开关。 */
+  heatmapVisible?: boolean;
+  /** M9:移速覆盖层开关。 */
+  moveCostVisible?: boolean;
 }
 
 /** TileRect → TileRef[]（全局矩形按 chunk 拆分）。 */
@@ -133,6 +147,10 @@ export function EditorCanvas({
   brushSize = 1,
   regionValue = 0,
   onTileInspect,
+  heightBrushConfig,
+  sprayConfig,
+  heatmapVisible,
+  moveCostVisible,
 }: EditorCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<PixiApp | null>(null);
@@ -149,6 +167,10 @@ export function EditorCanvas({
   const onTileInspectRef = useRef(onTileInspect);
   const brushSizeRef = useRef(brushSize);
   const regionValueRef = useRef(regionValue);
+  const heightBrushConfigRef = useRef(heightBrushConfig);
+  const sprayConfigRef = useRef(sprayConfig);
+  const heatmapVisibleRef = useRef(heatmapVisible);
+  const moveCostVisibleRef = useRef(moveCostVisible);
   const [initError, setInitError] = useState("");
 
   // M2-T1:命令栈归属 App,此处保持最新引用（重载地图时 App 换新栈）,
@@ -179,6 +201,22 @@ export function EditorCanvas({
     brushSizeRef.current = brushSize;
     regionValueRef.current = regionValue;
   }, [brushSize, regionValue]);
+  useEffect(() => {
+    heightBrushConfigRef.current = heightBrushConfig;
+  }, [heightBrushConfig]);
+  useEffect(() => {
+    sprayConfigRef.current = sprayConfig;
+  }, [sprayConfig]);
+  useEffect(() => {
+    heatmapVisibleRef.current = heatmapVisible;
+    viewRef.current?.heatmapRenderer.setEnabled(heatmapVisible ?? false);
+    viewRef.current?.render();
+  }, [heatmapVisible]);
+  useEffect(() => {
+    moveCostVisibleRef.current = moveCostVisible;
+    viewRef.current?.moveCostOverlay.setEnabled(moveCostVisible ?? false);
+    viewRef.current?.render();
+  }, [moveCostVisible]);
   useEffect(() => {
     onSelectEntityRef.current = onSelectEntity;
     onTileInspectRef.current = onTileInspect;
@@ -380,6 +418,16 @@ export function EditorCanvas({
             }, 300);
             return;
           }
+          // M7 fix #11: Luoyang is unique map-wide (M7 prohibition 4) — confirm duplicates.
+          if (
+            typeKey === "city_luoyang" &&
+            ed.getAll().some((e) => e.typeKey === "city_luoyang") &&
+            !window.confirm(
+              "Luoyang is unique map-wide (M7 prohibition 4), but a Luoyang entity already exists. Place a duplicate anyway?",
+            )
+          ) {
+            return;
+          }
           executeCommand(
             new PlaceEntityCommand(ed, def.kind, typeKey, tile.x, tile.y),
           );
@@ -425,12 +473,45 @@ export function EditorCanvas({
           if (tiles.length === 0) {
             return;
           }
-          const affected = stack.execute(
-            new RegionBrushCommand(tiles, regionValueRef.current),
-            doc,
-          );
-          redrawChunks(affected);
-          notifyHistory();
+          if (toolModeRef.current === "spray") {
+            const config = sprayConfigRef.current;
+            if (!config) return;
+            const tool = new ResourceSprayTool();
+            for (const tile of tiles) {
+              const gx = tile.cx * 64 + tile.tx;
+              const gy = tile.cy * 64 + tile.ty;
+              const sprayTiles = tool.computeTiles({ x: gx, y: gy }, config, doc);
+              if (sprayTiles.length > 0) {
+                const affected = stack.execute(
+                  new ResourceCommand(sprayTiles, config.resourceType, config.level, config.mode),
+                  doc,
+                );
+                redrawChunks(affected);
+              }
+            }
+            notifyHistory();
+          } else if (toolModeRef.current === "height") {
+            const config = heightBrushConfigRef.current;
+            if (!config) return;
+            const tool = new HeightBrushTool();
+            for (const tile of tiles) {
+              const gx = tile.cx * 64 + tile.tx;
+              const gy = tile.cy * 64 + tile.ty;
+              const deltas = tool.computeDeltas({ x: gx, y: gy }, config, doc);
+              if (deltas.length > 0) {
+                const affected = stack.execute(new HeightCommand(deltas), doc);
+                redrawChunks(affected);
+              }
+            }
+            notifyHistory();
+          } else {
+            const affected = stack.execute(
+              new RegionBrushCommand(tiles, regionValueRef.current),
+              doc,
+            );
+            redrawChunks(affected);
+            notifyHistory();
+          }
         });
 
         // 选区面板操作（填充/清除）经此进入命令栈 → 支持 undo（T2 DoD）。

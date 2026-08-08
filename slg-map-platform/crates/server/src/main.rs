@@ -1,7 +1,8 @@
-//! SLG 游戏服务端入口(M5 详细设计 §14-T0/T3/T4)。
+﻿//! SLG 游戏服务端入口(M5 详细设计 §14-T0/T3/T4)。
 //!
 //! 启动流程:配置解析 → 地图加载 → 数据库打开 + 快照恢复 →
-//! Tick 循环 → WebSocket 监听;Ctrl+C 触发 shutdown 广播与最终快照。
+//! 运行时 seeding(势力/实体) → Tick 循环 → WebSocket 监听;
+//! Ctrl+C 触发 shutdown 广播与最终快照。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,10 +53,18 @@ async fn run(config: ServerConfig) -> Result<(), ServerError> {
     let db = open_database(&config.db_path)?;
     let state = restore_or_fresh(&db, m.chunks_x, m.chunks_y)?;
 
+    // M6/M7 修复(审查报告问题 #1/#2):从 ChunkCache seeding 运行时状态。
+    // v2 快照已含 factions(不覆盖);v1 快照/全新状态从 factions.json 装载。
+    // entities 不入快照,每次启动从 entities.json 装载(城池补默认属性)。
+    {
+        let mut s = state.write().await;
+        s.seed_from_cache(&cache);
+    }
+
     let registry = Arc::new(ConnectionRegistry::new());
     let (shutdown, _rx) = broadcast::channel::<()>(1);
 
-    // Tick 循环(带连接注册表 + 持久化句柄:命令结果推送 §10.4、周期快照 §7.2)。
+    // Tick 循环(带连接注册表 + 持久化句柄):命令结果推送(§10.4、周期快照 §7.2)。
     let tick_handle = {
         let (s, c, cfg, net, d, sd) = (
             state.clone(),
@@ -81,7 +90,7 @@ async fn run(config: ServerConfig) -> Result<(), ServerError> {
     }
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, tick_handle).await;
 
-    // 停机前最终快照:周期快照未触发时也保证占地状态可恢复(附录 A 步骤 6)。
+    // 停机前最终快照(周期快照未触发时也保证占地状态可恢复,附录 A 步骤 6)。
     let s = state.read().await;
     let conn = lock_db(&db);
     match create_snapshot(&conn, &s) {
@@ -123,6 +132,7 @@ fn restore_or_fresh(
                 tick = s.tick,
                 players = s.players.len(),
                 occupied = s.occupations.occupied_count(),
+                factions = s.factions.len(),
                 "restored state from snapshot"
             );
             Ok(Arc::new(RwLock::new(s)))

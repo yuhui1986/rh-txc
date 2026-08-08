@@ -34,3 +34,22 @@ describe("EntityDocument", () => {
     expect(doc.canPlace(EntityKind.Building, "house_small", 127, 127)).toBe(false); // 超出地图
   });
 });
+describe("hydrate", () => {
+  it("批量载入保留原 id 且后续 add 不冲突", () => {
+    const doc = new EntityDocument();
+    doc.hydrate([
+      { id: "e3", kind: EntityKind.Building, typeKey: "house_small", tileX: 1, tileY: 2, props: { owner: 2 } },
+      { id: "e7", kind: EntityKind.Special, typeKey: "special_landmark", tileX: 5, tileY: 5, props: {} },
+    ]);
+    expect(doc.getAll().map((e) => e.id).sort()).toEqual(["e3", "e7"]);
+    expect(doc.get("e3")?.props.owner).toBe(2);
+    const added = doc.add(EntityKind.Building, "house_small", 9, 9);
+    expect(added.id).toBe("e8");
+  });
+
+  it("载入空列表后 add 从 e1 开始", () => {
+    const doc = new EntityDocument();
+    doc.hydrate([]);
+    expect(doc.add(EntityKind.Building, "house_small", 0, 0).id).toBe("e1");
+  });
+});

@@ -1,0 +1,50 @@
+# Build targets
+target/
+target-*/
+target_m*/
+target2/
+target-review/
+
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+*.exe
+*.pdb
+*.dll
+*.wasm
+*.bin
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Debug/temp
+*.tmp
+*.lock
+!Cargo.lock
+!pnpm-lock.yaml
+!package-lock.json
+_dbg.cjs
+_w.cjs
+clippy_review.txt
+test_review.txt
+patch.tmp
+
+# Database
+*.db
+*.db-shm
+*.db-wal
+
+# Nested copies
+slg-map-platform/
+
+# Scripts output
+scripts/*.pdb

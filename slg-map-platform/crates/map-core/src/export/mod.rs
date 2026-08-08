@@ -3,7 +3,7 @@
 //!
 //! Pipeline (design doc 6.1): load package -> validate -> re-encode
 //! chunks -> write manifest.json / entities.json / regions.json /
-//! minimap.png.
+//! factions.json / minimap.png.
 
 pub mod manifest;
 mod minimap;
@@ -30,7 +30,12 @@ pub struct ExportResult {
     pub manifest_path: String,
     pub entities_path: String,
     pub regions_path: String,
+    pub factions_path: String,
+    pub victory_path: String,
+    pub events_path: String,
     pub minimap_path: String,
+    /// M12: expansion heatmap file path.
+    pub expansion_heatmap_path: String,
     /// Human-readable validation warnings carried through from the pipeline.
     pub warnings: Vec<String>,
 }

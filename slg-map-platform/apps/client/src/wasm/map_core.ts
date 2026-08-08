@@ -39,7 +39,7 @@ export interface Manifest {
   generator_seed?: number;
 }
 
-/** 实体类型(map-core EntityKind,snake_case 线格式,共 8 类)。 */
+/** 实体类型(map-core EntityKind,snake_case 线格式;M7 新增 4 种城池等级)。 */
 export type EntityKind =
   | "main_city"
   | "sub_city"
@@ -48,7 +48,11 @@ export type EntityKind =
   | "ferry"
   | "bandit"
   | "resource"
-  | "spawn";
+  | "spawn"
+  | "county"
+  | "prefecture"
+  | "state_capital"
+  | "luoyang";
 
 /** 实体(与 map-core entity.rs Entity 同构)。 */
 export interface Entity {

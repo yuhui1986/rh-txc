@@ -1,4 +1,4 @@
-// 视口系统(M1 §7):平移/缩放交互、坐标转换、可见 chunk 裁剪。
+﻿// 视口系统(M1 §7):平移/缩放交互、坐标转换、可见 chunk 裁剪。
 
 import type { ChunkCoord, MapInfo } from "../document/MapDocument";
 import { CHUNK_PX, TILE_PX } from "../utils/constants";
@@ -387,6 +387,8 @@ export class ViewportController {
   refreshRegionOverlay(): void {
     if (this.lastRect) {
       this.view.regionOverlay.redraw(this.lastRect, this.lastZoom);
+      this.view.heatmapRenderer.redraw(this.lastRect, this.lastZoom);
+      this.view.moveCostOverlay.redraw(this.lastRect, this.lastZoom);
       this.view.render();
     }
   }
@@ -411,7 +413,15 @@ export class ViewportController {
     this.visibleCount = visible.length;
     this.lastRect = rect;
     this.lastZoom = zoom;
+    // M14-T3:LOD 等级随缩放变化时重绘(§7.1)
+    if (this.view.lodManager.update(zoom)) {
+      this.view.setLODLevel(this.view.lodManager.currentLevel);
+      // LOD 变化需要重建所有 chunk 纹理
+      // (通过 setDocument 全量重绘)
+    }
     this.view.regionOverlay.redraw(rect, zoom);
+    this.view.heatmapRenderer.redraw(rect, zoom);
+    this.view.moveCostOverlay.redraw(rect, zoom);
     this.view.gridOverlay.redraw(rect, zoom);
     this.view.selectionOverlay.redraw(zoom);
     this.view.render();

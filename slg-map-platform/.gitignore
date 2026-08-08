@@ -13,3 +13,24 @@ apps/client/src/wasm/pkg/
 clippy_out.txt
 test_out.txt
 /scripts/zig-cc.pdb
+
+# Build targets (per-module)
+target_m*/
+target-review/
+target2/
+slg-map-platform/
+# Debug/review artifacts
+_dbg.cjs
+_w.cjs
+clippy_review.txt
+test_review.txt
+patch.tmp
+# Local database
+data/game.db
+# Staging/temp files
+*.new
+*.tmp
+apps/editor/src-tauri/src/commands/*.new
+apps/editor/src/components/*.new
+apps/data/
+crates/server/src/state/_test.tmp

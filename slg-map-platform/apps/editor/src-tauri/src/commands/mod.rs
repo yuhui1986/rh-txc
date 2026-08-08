@@ -1,7 +1,13 @@
 //! Tauri command 数据类型与模块声明(M1 §4.1)。
 
+pub mod entities;
+pub mod faction;
+pub mod m12_analysis;
 pub mod map_gen;
 pub mod map_io;
+pub mod sandbox;
+pub mod victory;
+pub mod workshop;
 
 /// 传递给前端的 chunk 数据(不含二进制 header)。
 #[derive(serde::Serialize)]
@@ -117,6 +123,12 @@ pub(crate) fn resolve_existing_dir(dir: &str, probe: &str) -> Result<std::path::
         "未找到地图包 {dir}(相对路径依次尝试基准目录,均无 {probe}):{}",
         tried.join(" | ")
     ))
+}
+
+/// 地图包目录双探测解析(M6 修复 P1-7):M3 布局 map.pkg 以 config.json 为标志,
+/// M1 demo 布局以 manifest.json 为标志。先试 config.json,再试 manifest.json。
+pub(crate) fn resolve_map_dir(dir: &str) -> Result<std::path::PathBuf, String> {
+    resolve_existing_dir(dir, "config.json").or_else(|_| resolve_existing_dir(dir, "manifest.json"))
 }
 
 /// 去掉相对路径开头的全部 `..` 组件(容忍多余的 ../)。

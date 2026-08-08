@@ -1,43 +1,48 @@
-//! chunk 静态数据缓存(M5 详细设计 §5)。
+//! chunk ??????(M5 ???? ?5)?
 //!
-//! 启动时从 runtime/ 目录加载以下产物(M3 导出管线生成):
-//! - `manifest.json` — 地图元数据(尺寸、chunk 索引)
-//! - `chunks/*.bin` — chunk 二进制(16B header + zstd 压缩 payload)
-//! - `entities.json` — 实体列表(JSON,与 map-core Entity 同 schema)
+//! ???? runtime/ ????????(M3 ??????):
+//! - `manifest.json` ? ?????(???chunk ??)
+//! - `chunks/*.bin` ? chunk ???(16B header + zstd ?? payload)
+//! - `entities.json` ? ????(JSON,? map-core Entity ? schema)
 //!
-//! `entities` 字段的 Entity 即 map-core 规范类型
-//! (crates/map-core/src/entity.rs, M3 落地):
+//! `entities` ??? Entity ? map-core ????
+//! (crates/map-core/src/entity.rs, M3 ??):
 //!   Entity { id: u32, kind: EntityKind, x: u16, y: u16,
 //!            footprint: Vec<(i8,i8)>, owner: u16, props: BTreeMap<String,String> }
-//! 其中 `owner` 仅为初始归属/种子配置(0=无);
-//! **运行时归属由动态层(OccupationMap 等)持有,Entity.owner 只是初始值**
-//! (架构 §4.5/§7)。
+//! ?? `owner` ??????/????(0=?);
+//! **?????????(OccupationMap ?)??,Entity.owner ?????**
+//! (?? ?4.5/?7)?
 //!
-//! ChunkCache 只读(禁令 2):加载后运行时不得修改。
+//! ChunkCache ??(?? 2):???????????
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use map_core::export::manifest::Manifest;
-use map_core::{codec, Chunk, EntitiesFile, Entity, CHUNK_SIZE};
+use map_core::{
+    codec, Chunk, EntitiesFile, Entity, EventsFile, Faction, VictoryConfig, CHUNK_SIZE,
+};
 
 use crate::error::ServerError;
 
-/// chunk 静态数据缓存(只读,启动时加载)。
+/// chunk ??????(??,?????)?
 pub struct ChunkCache {
-    /// 解码后的 chunk 数据,用于 flags/terrain 查询。
+    /// ???? chunk ??,?? flags/terrain ???
     chunks: HashMap<(u16, u16), Box<Chunk>>,
-    /// chunk 原始文件字节(16B header + zstd payload)。
-    /// §10.4:ChunkData 协议消息直接转发该字节,不重新编码。
+    /// chunk ??????(16B header + zstd payload)?
+    /// ?10.4:ChunkData ???????????,??????
     chunk_bytes: HashMap<(u16, u16), Vec<u8>>,
-    /// 从 entities.json 反序列化的实体列表(map-core Entity)。
+    /// ? entities.json ?????????(map-core Entity)?
     entities: Vec<Entity>,
-    /// 从 manifest.json 反序列化的地图元数据。
+    factions: Vec<Faction>,
+    victory: Option<VictoryConfig>,
+    events: EventsFile,
+    /// ? manifest.json ???????????
     manifest: Manifest,
 }
 
 impl ChunkCache {
-    /// 从 runtime/ 目录加载全部 chunk 与实体。
+    /// ? runtime/ ?????? chunk ????
     pub fn load(runtime_dir: &str) -> Result<Self, ServerError> {
         let dir = Path::new(runtime_dir);
         let manifest: Manifest = read_json(&dir.join("manifest.json"))?;
@@ -67,28 +72,55 @@ impl ChunkCache {
             chunk_bytes.insert((entry.cx, entry.cy), bytes);
         }
 
+        let factions_path = dir.join("factions.json");
+        let factions: Vec<Faction> = if factions_path.exists() {
+            let f: map_core::FactionsFile = read_json(&factions_path)?;
+            f.factions
+        } else {
+            Vec::new()
+        };
+        let victory: Option<VictoryConfig> = {
+            let vp = dir.join("victory.json");
+            if vp.exists() {
+                Some(read_json(&vp)?)
+            } else {
+                None
+            }
+        };
+        let events: EventsFile = {
+            let ep = dir.join("events.json");
+            if ep.exists() {
+                read_json(&ep)?
+            } else {
+                EventsFile { events: Vec::new() }
+            }
+        };
+
         Ok(Self {
             chunks,
             chunk_bytes,
             entities: entities_file.entities,
+            factions,
+            victory,
+            events,
             manifest,
         })
     }
 
-    /// 获取 chunk。
+    /// ?? chunk?
     pub fn get_chunk(&self, cx: u16, cy: u16) -> Option<&Chunk> {
         self.chunks.get(&(cx, cy)).map(|c| c.as_ref())
     }
 
-    /// 获取 chunk 的原始二进制(用于 ChunkData 协议消息,直接转发)。
+    /// ?? chunk ??????(?? ChunkData ????,????)?
     pub fn get_chunk_bytes(&self, cx: u16, cy: u16) -> Option<&[u8]> {
         self.chunk_bytes.get(&(cx, cy)).map(Vec::as_slice)
     }
 
-    /// 获取指定 chunk 覆盖范围内的实体(按 anchor/footprint 过滤,§10.4)。
+    /// ???? chunk ????????(? anchor/footprint ??,?10.4)?
     ///
-    /// 实体的 anchor(x,y) 或任一 footprint 格子(anchor + offset)落在
-    /// chunk 矩形范围内即视为属于该 chunk。
+    /// ??? anchor(x,y) ??? footprint ??(anchor + offset)??
+    /// chunk ??????????? chunk?
     pub fn get_entities_in_chunk(&self, cx: u16, cy: u16) -> Vec<&Entity> {
         let x0 = i32::from(cx) * i32::from(CHUNK_SIZE);
         let y0 = i32::from(cy) * i32::from(CHUNK_SIZE);
@@ -100,36 +132,52 @@ impl ChunkCache {
             .collect()
     }
 
-    /// 获取 tile 的 flags(用于寻路/阻挡判定;bit0=1 可通行,
-    /// map-core/M4 锁定契约,见 gen::apply_walk_flags 与 wasm path §4.2)。
+    /// ?? tile ? flags(????/????;bit0=1 ???,
+    /// map-core/M4 ????,? gen::apply_walk_flags ? wasm path ?4.2)?
     ///
-    /// 越界或不存在的 chunk 返回 `0x00`(bit0=0,不可通行),
-    /// 保证占地/寻路不会把地图外当作可通行区域。
+    /// ??????? chunk ?? `0x00`(bit0=0,????),
+    /// ????/????????????????
     pub fn get_flags(&self, x: u16, y: u16) -> u8 {
         self.tile_field(x, y, |c, i| c.flags[i]).unwrap_or(0x00)
     }
 
-    /// 获取 tile 的 terrain;越界返回 0。
+    /// ?? tile ? terrain;???? 0?
     pub fn get_terrain(&self, x: u16, y: u16) -> u8 {
         self.tile_field(x, y, |c, i| c.terrain[i]).unwrap_or(0)
     }
 
-    /// 地图元数据(manifest.json)。
+    /// ?????(manifest.json)?
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
 
-    /// 实体列表(entities.json)。
+    /// ????(entities.json)?
     pub fn entities(&self) -> &[Entity] {
         &self.entities
     }
 
-    /// 已加载 chunk 数量。
+    /// ??? chunk ???
+    ///
+    /// M6: factions.json
+    pub fn factions(&self) -> &[Faction] {
+        &self.factions
+    }
+
+    /// M8: victory.json
+    pub fn victory(&self) -> Option<&VictoryConfig> {
+        self.victory.as_ref()
+    }
+
+    /// M8: events.json
+    pub fn events(&self) -> &[map_core::GameEvent] {
+        &self.events.events
+    }
+
     pub fn chunk_count(&self) -> usize {
         self.chunks.len()
     }
 
-    /// 读取 tile 级字段:定位 chunk 与 chunk 内下标后取值。
+    /// ?? tile ???:?? chunk ? chunk ???????
     fn tile_field<T>(&self, x: u16, y: u16, f: impl Fn(&Chunk, usize) -> T) -> Option<T> {
         let cx = x / CHUNK_SIZE;
         let cy = y / CHUNK_SIZE;
@@ -137,9 +185,42 @@ impl ChunkCache {
         let idx = Chunk::tile_index(x % CHUNK_SIZE, y % CHUNK_SIZE);
         Some(f(chunk, idx))
     }
-}
 
-/// 读 JSON 文件并反序列化;IO/解析失败都归为地图加载错误(带文件上下文)。
+    // ====== 测试辅助(M11 T0) ======
+
+    /// 创建空的 ChunkCache 供单元测试使用(不加载真实地图文件)。
+    #[cfg(test)]
+    pub(crate) fn empty_for_test() -> Self {
+        use map_core::export::manifest::{Manifest, ManifestChunk};
+
+        Self {
+            chunks: HashMap::new(),
+            chunk_bytes: HashMap::new(),
+            entities: Vec::new(),
+            factions: Vec::new(),
+            victory: None,
+            events: EventsFile { events: Vec::new() },
+            manifest: Manifest {
+                format_version: 1,
+                width: 0,
+                height: 0,
+                chunk_size: 64,
+                chunks_x: 0,
+                chunks_y: 0,
+                chunks: Vec::<ManifestChunk>::new(),
+                generated_at: String::new(),
+                generator_seed: 0,
+            },
+        }
+    }
+
+    /// 向测试用 ChunkCache 追加实体。
+    #[cfg(test)]
+    pub(crate) fn push_entity_for_test(&mut self, entity: Entity) {
+        self.entities.push(entity);
+    }
+}
+/// ? JSON ???????;IO/?????????????(??????)?
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ServerError> {
     let bytes = std::fs::read(path)
         .map_err(|e| ServerError::MapLoadError(format!("read {}: {e}", path.display())))?;
@@ -147,8 +228,8 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ServerErr
         .map_err(|e| ServerError::MapLoadError(format!("parse {}: {e}", path.display())))
 }
 
-/// 判断实体是否与矩形相交:anchor 或任一 footprint 格子落在矩形内。
-/// 使用 i32 避免负偏移在地图边缘下溢。
+/// ???????????:anchor ??? footprint ????????
+/// ?? i32 ?????????????
 fn entity_intersects_rect(e: &Entity, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
     let in_rect = |px: i32, py: i32| px >= x0 && px <= x1 && py >= y0 && py <= y1;
     if in_rect(i32::from(e.x), i32::from(e.y)) {
@@ -167,7 +248,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    /// target/runtime(M3 导出产物,仓库工作流保证存在)。
+    /// target/runtime(M3 ????,?????????)?
     fn runtime_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
@@ -180,12 +261,12 @@ mod tests {
         let dir = runtime_dir();
         assert!(
             dir.exists(),
-            "target/runtime 不存在,请先运行 M3 导出(map-cli export)"
+            "target/runtime ???,???? M3 ??(map-cli export)"
         );
         ChunkCache::load(dir.to_str().expect("utf8 path")).expect("load runtime")
     }
 
-    /// §13 用例:加载 runtime/ 成功,chunk 数量正确,entities.json 加载验证。
+    /// ?13 ??:?? runtime/ ??,chunk ????,entities.json ?????
     #[test]
     fn chunk_cache_load() {
         let cache = load_cache();
@@ -197,35 +278,35 @@ mod tests {
         assert_eq!(
             cache.chunk_count(),
             usize::from(m.chunks_x) * usize::from(m.chunks_y),
-            "chunk 数量应等于 manifest 索引数"
+            "chunk ????? manifest ???"
         );
         assert_eq!(cache.chunk_count(), 768);
 
-        // entities.json 加载验证:与直接反序列化文件内容完全一致。
+        // entities.json ????:????????????????
         let raw = std::fs::read(runtime_dir().join("entities.json")).expect("read");
         let file: EntitiesFile = serde_json::from_slice(&raw).expect("parse");
-        assert!(!file.entities.is_empty(), "entities.json 不应为空");
+        assert!(!file.entities.is_empty(), "entities.json ????");
         assert_eq!(cache.entities(), &file.entities[..]);
     }
 
-    /// 原始字节可直接转发(§10.4):MAPC 魔数 + 解码结果与缓存 chunk 一致。
+    /// ?????????(?10.4):MAPC ?? + ??????? chunk ???
     #[test]
     fn chunk_bytes_forward_and_decode() {
         let cache = load_cache();
         let bytes = cache.get_chunk_bytes(0, 0).expect("chunk (0,0) bytes");
         assert_eq!(&bytes[0..4], b"MAPC");
         let decoded = codec::decode(bytes).expect("decode");
-        assert_eq!(decoded.as_ref(), cache.get_chunk(0, 0).expect("chunk"));
+        assert_eq!(&*decoded, cache.get_chunk(0, 0).expect("chunk"));
         assert!(cache.get_chunk_bytes(999, 999).is_none());
         assert!(cache.get_chunk(999, 999).is_none());
     }
 
-    /// 实体按 anchor/footprint 归属 chunk(§10.4 过滤规则)。
+    /// ??? anchor/footprint ?? chunk(?10.4 ????)?
     #[test]
     fn entities_in_chunk_filter() {
         let cache = load_cache();
         let m = cache.manifest();
-        // 每个实体至少归属一个 chunk。
+        // ?????????? chunk?
         let total: usize = (0..m.chunks_y)
             .map(|cy| {
                 (0..m.chunks_x)
@@ -233,11 +314,8 @@ mod tests {
                     .sum::<usize>()
             })
             .sum();
-        assert!(
-            total >= cache.entities().len(),
-            "每个实体至少出现在一个 chunk 的过滤结果中"
-        );
-        // anchor 所在 chunk 必然包含该实体。
+        assert!(total >= cache.entities().len(), "??????????? chunk ??????");
+        // anchor ?? chunk ????????
         for e in cache.entities() {
             let cx = e.x / CHUNK_SIZE;
             let cy = e.y / CHUNK_SIZE;
@@ -246,15 +324,11 @@ mod tests {
                 .iter()
                 .map(|e| e.id)
                 .collect();
-            assert!(
-                ids.contains(&e.id),
-                "entity {} 应在 anchor 所在 chunk",
-                e.id
-            );
+            assert!(ids.contains(&e.id), "entity {} ?? anchor ?? chunk", e.id);
         }
     }
 
-    /// tile 级查询与 chunk 数据一致;越界 flags 按不可通行处理。
+    /// tile ???? chunk ????;?? flags ????????
     #[test]
     fn tile_flags_and_terrain_lookup() {
         let cache = load_cache();
@@ -268,7 +342,7 @@ mod tests {
             cache.get_terrain(5, 3),
             chunk00.terrain[Chunk::tile_index(5, 3)]
         );
-        // 地图右下角 tile。
+        // ????? tile?
         let last_cx = m.chunks_x - 1;
         let last_cy = m.chunks_y - 1;
         let chunk_last = cache.get_chunk(last_cx, last_cy).expect("last chunk");
@@ -278,7 +352,7 @@ mod tests {
             cache.get_flags(x, y),
             chunk_last.flags[Chunk::tile_index(63, 63)]
         );
-        // 越界:flags bit0=0 不可通行(bit0=1 可通行契约),terrain 返回 0。
+        // ??:flags bit0=0 ????(bit0=1 ?????),terrain ?? 0?
         assert_eq!(cache.get_flags(m.width, 0), 0x00);
         assert_eq!(cache.get_terrain(m.width, 0), 0);
     }

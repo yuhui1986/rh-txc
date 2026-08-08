@@ -1,4 +1,4 @@
-//! Validation report types shared by all checker passes (M3-T3).
+﻿//! Validation report types shared by all checker passes (M3-T3, M12 扩展).
 
 use serde::Serialize;
 
@@ -10,9 +10,9 @@ pub const SEVERITY_WARNING: &str = "warning";
 /// A single validation finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ValidationIssue {
-    /// Issue category: `connectivity`, `region`, `resource` or `entity`.
+    /// Issue category.
     pub category: String,
-    /// `error` or `warning` (see the `SEVERITY_*` constants).
+    /// error or warning.
     pub severity: String,
     /// Human-readable description.
     pub message: String,
@@ -32,14 +32,49 @@ pub struct MapStats {
     pub passable_ratio: f64,
 }
 
+/// M12: city reachability report.
+#[derive(Debug, Clone, Serialize)]
+pub struct CityReachabilityReport {
+    pub total_cities: usize,
+    pub reachable_pairs: usize,
+    pub unreachable_pairs: Vec<(usize, usize)>,
+}
+
+/// M12: faction balance report.
+#[derive(Debug, Clone, Serialize)]
+pub struct FactionBalanceReport {
+    pub faction_ids: Vec<u16>,
+    pub distance_matrix: Vec<Vec<u32>>,
+    pub avg_distance: f64,
+    pub min_distance: u32,
+    pub max_distance: u32,
+    pub distance_balance_score: f64,
+    pub resource_balance_score: f64,
+    pub overall_score: f64,
+}
+
+/// M12: expansion preview report.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExpansionPreviewReport {
+    pub faction_tiles: Vec<(u16, u32)>,
+    pub conflict_count: usize,
+    pub heatmap_path: String,
+}
+
 /// Full validation outcome: pass flag, issues and statistics.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ValidationReport {
-    /// `true` when no error-severity issue was recorded.
+    ///     rue when no error-severity issue was recorded.
     pub passed: bool,
     pub errors: Vec<ValidationIssue>,
     pub warnings: Vec<ValidationIssue>,
     pub stats: MapStats,
+    /// M12: city reachability report.
+    pub city_reachability: Option<CityReachabilityReport>,
+    /// M12: faction balance report.
+    pub faction_balance: Option<FactionBalanceReport>,
+    /// M12: expansion preview report.
+    pub expansion_preview: Option<ExpansionPreviewReport>,
 }
 
 impl ValidationReport {

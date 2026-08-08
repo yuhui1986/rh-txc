@@ -11,6 +11,10 @@
 //! - ChunkUpdate:[ cx: u16 LE ][ cy: u16 LE ][ tile_data ],
 //!   tile_data = [ (local_x: u8, local_y: u8, owner: u32 LE) * n ]
 //! - EntityData: JSON 序列化 Entity[](UTF-8,与 entities.json 同 schema)
+//! - AttackCity: x u16 LE, y u16 LE, attack_power u32 LE(M7 城池攻击)
+//! - CityCaptureResult: entity_id u32 LE, result u8, hp u32 LE, garrison u32 LE,
+//!   owner u16 LE(M7;result: 0=Captured, 1=Defended, 2=AlreadyOwned,
+//!   3=DestroyedAndCapped, 4=NotCity)
 //! - Pong:       timestamp u64 LE
 
 use std::sync::Arc;
@@ -29,11 +33,13 @@ pub const MSG_CONNECT: u8 = 0x01;
 pub const MSG_REQUEST_CHUNK: u8 = 0x02;
 pub const MSG_MOVE_COMMAND: u8 = 0x03;
 pub const MSG_OCCUPY: u8 = 0x04;
+pub const MSG_ATTACK_CITY: u8 = 0x05;
 pub const MSG_MAP_INFO: u8 = 0x10;
 pub const MSG_CHUNK_DATA: u8 = 0x11;
 pub const MSG_MOVE_RESULT: u8 = 0x12;
 pub const MSG_CHUNK_UPDATE: u8 = 0x13;
 pub const MSG_ENTITY_DATA: u8 = 0x14;
+pub const MSG_CITY_CAPTURE_RESULT: u8 = 0x15;
 pub const MSG_PING: u8 = 0xFE;
 pub const MSG_PONG: u8 = 0xFF;
 
@@ -53,6 +59,7 @@ pub enum ClientMessage {
     RequestChunk { cx: u16, cy: u16 },
     MoveCommand { target_x: u16, target_y: u16 },
     Occupy { x: u16, y: u16 },
+    AttackCity { x: u16, y: u16, attack_power: u32 },
     Ping { timestamp: u64 },
 }
 
@@ -60,11 +67,14 @@ pub enum ClientMessage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerMessage {
     /// 连接后首条消息:地图元数据。
+    /// M6: factions 摘要(id/name/color)附加在 MapInfo 末尾。
+    /// 格式:factions_count(u16 LE) + [id(u16 LE), name_len(u16 LE), name(bytes), r(u8), g(u8), b(u8)] * N
     MapInfo {
         width: u16,
         height: u16,
         chunks_x: u16,
         chunks_y: u16,
+        factions: Vec<FactionSummary>,
     },
     /// 完整 map-core chunk 二进制(服务端从 ChunkCache 直接转发,不重新编码)。
     ChunkData(Vec<u8>),
@@ -81,8 +91,25 @@ pub enum ServerMessage {
     },
     /// JSON 序列化 Entity[] 的 UTF-8 字节(§10.4)。
     EntityData(Vec<u8>),
+    /// M7 城池攻击结果:result 码见模块头(0=Captured, 1=Defended, 2=AlreadyOwned,
+    /// 3=DestroyedAndCapped, 4=NotCity);hp/garrison/owner 为结算后的城池状态。
+    CityCaptureResult {
+        entity_id: u32,
+        result: u8,
+        hp: u32,
+        garrison: u32,
+        owner: u16,
+    },
     /// 心跳响应:回显客户端时间戳。
     Pong { timestamp: u64 },
+}
+
+/// 势力摘要(M6 MapInfo 附加数据)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactionSummary {
+    pub id: u16,
+    pub name: String,
+    pub color: [u8; 3],
 }
 
 // ---------------------------------------------------------------- 编码
@@ -127,6 +154,13 @@ pub fn encode_client_message(msg: &ClientMessage) -> Result<Vec<u8>, ServerError
             p.extend_from_slice(&y.to_le_bytes());
             encode_frame(MSG_OCCUPY, &p)
         }
+        ClientMessage::AttackCity { x, y, attack_power } => {
+            let mut p = Vec::with_capacity(8);
+            p.extend_from_slice(&x.to_le_bytes());
+            p.extend_from_slice(&y.to_le_bytes());
+            p.extend_from_slice(&attack_power.to_le_bytes());
+            encode_frame(MSG_ATTACK_CITY, &p)
+        }
         ClientMessage::Ping { timestamp } => encode_frame(MSG_PING, &timestamp.to_le_bytes()),
     }
 }
@@ -139,10 +173,21 @@ pub fn encode_server_message(msg: &ServerMessage) -> Result<Vec<u8>, ServerError
             height,
             chunks_x,
             chunks_y,
+            factions,
         } => {
-            let mut p = Vec::with_capacity(8);
+            // 8 bytes base + 2 bytes count + per-faction: 2+2+name_len+3
+            let factions_size: usize = factions.iter().map(|f| 7 + f.name.len()).sum();
+            let mut p = Vec::with_capacity(10 + factions_size);
             for v in [width, height, chunks_x, chunks_y] {
                 p.extend_from_slice(&v.to_le_bytes());
+            }
+            p.extend_from_slice(&(factions.len() as u16).to_le_bytes());
+            for f in factions {
+                p.extend_from_slice(&f.id.to_le_bytes());
+                let name_bytes = f.name.as_bytes();
+                p.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+                p.extend_from_slice(name_bytes);
+                p.extend_from_slice(&f.color);
             }
             encode_frame(MSG_MAP_INFO, &p)
         }
@@ -171,6 +216,21 @@ pub fn encode_server_message(msg: &ServerMessage) -> Result<Vec<u8>, ServerError
             encode_frame(MSG_CHUNK_UPDATE, &p)
         }
         ServerMessage::EntityData(json) => encode_frame(MSG_ENTITY_DATA, json),
+        ServerMessage::CityCaptureResult {
+            entity_id,
+            result,
+            hp,
+            garrison,
+            owner,
+        } => {
+            let mut p = Vec::with_capacity(15);
+            p.extend_from_slice(&entity_id.to_le_bytes());
+            p.push(*result);
+            p.extend_from_slice(&hp.to_le_bytes());
+            p.extend_from_slice(&garrison.to_le_bytes());
+            p.extend_from_slice(&owner.to_le_bytes());
+            encode_frame(MSG_CITY_CAPTURE_RESULT, &p)
+        }
         ServerMessage::Pong { timestamp } => encode_frame(MSG_PONG, &timestamp.to_le_bytes()),
     }
 }
@@ -227,6 +287,14 @@ pub fn decode_client_message(msg_type: u8, payload: &[u8]) -> Result<ClientMessa
                 y: u16::from_le_bytes([payload[2], payload[3]]),
             })
         }
+        MSG_ATTACK_CITY => {
+            require_len(payload, 8, "AttackCity")?;
+            Ok(ClientMessage::AttackCity {
+                x: u16::from_le_bytes([payload[0], payload[1]]),
+                y: u16::from_le_bytes([payload[2], payload[3]]),
+                attack_power: u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]),
+            })
+        }
         MSG_PING => {
             require_len(payload, 8, "Ping")?;
             Ok(ClientMessage::Ping {
@@ -254,7 +322,7 @@ fn require_len(payload: &[u8], min: usize, what: &str) -> Result<(), ServerError
 /// 处理客户端消息:
 /// - Connect → 注册玩家(已有玩家则更新其连接绑定),回 MapInfo(§10.4 首条下行);
 /// - RequestChunk → ChunkData(map-core 二进制直接转发)+ EntityData(JSON Entity[]);
-/// - MoveCommand / Occupy → 加入 pending_commands,由 Tick 处理器消费(§7.2);
+/// - MoveCommand / Occupy / AttackCity → 加入 pending_commands,由 Tick 处理器消费(§7.2);
 ///   结果(MoveResult / ChunkUpdate)由 Tick 处理器经连接注册表推送;
 /// - Ping → Pong(原样回显时间戳)。
 ///
@@ -278,13 +346,42 @@ pub async fn handle_message(
             // AOI 初始锚点(§12,T5):初始视野由客户端自行 RequestChunk
             // (M4 流程),AOI 只在 chunk 变化时做增量推送。
             player.last_aoi_chunk = Some((player.x / CHUNK_SIZE, player.y / CHUNK_SIZE));
+            let needs_faction = player.faction_id == 0;
+            // M6 修复(审查报告问题 #6):无势力玩家连接时自动分配势力——
+            // 取人数最少的势力(并列取 id 最小),并登记到 FactionState.players。
+            if needs_faction && !s.factions.is_empty() {
+                let target = s
+                    .factions
+                    .values()
+                    .min_by(|a, b| a.players.len().cmp(&b.players.len()).then(a.id.cmp(&b.id)))
+                    .map(|f| f.id);
+                if let Some(fid) = target {
+                    if let Some(p) = s.players.get_mut(&player_id) {
+                        p.faction_id = fid;
+                    }
+                    if let Some(faction) = s.factions.get_mut(&fid) {
+                        faction.players.push(player_id);
+                    }
+                    tracing::info!("player {player_id} assigned to faction {fid}");
+                }
+            }
             drop(s);
             tracing::info!("player {player_id} connected (conn {connection_id})");
+            let factions: Vec<FactionSummary> = chunk_cache
+                .factions()
+                .iter()
+                .map(|f| FactionSummary {
+                    id: f.id,
+                    name: f.name.clone(),
+                    color: f.color,
+                })
+                .collect();
             vec![ServerMessage::MapInfo {
                 width: m.width,
                 height: m.height,
                 chunks_x: m.chunks_x,
                 chunks_y: m.chunks_y,
+                factions,
             }]
         }
         ClientMessage::RequestChunk { cx, cy } => {
@@ -329,6 +426,23 @@ pub async fn handle_message(
                     .push(GameCommand::Occupy { player_id, x, y });
             } else {
                 tracing::warn!("Occupy from unregistered connection {connection_id}");
+            }
+            Vec::new()
+        }
+        ClientMessage::AttackCity { x, y, attack_power } => {
+            if let Some(player_id) = player_of_connection(state, connection_id).await {
+                state
+                    .write()
+                    .await
+                    .pending_commands
+                    .push(GameCommand::AttackCity {
+                        player_id,
+                        x,
+                        y,
+                        attack_power,
+                    });
+            } else {
+                tracing::warn!("AttackCity from unregistered connection {connection_id}");
             }
             Vec::new()
         }
@@ -393,6 +507,7 @@ mod tests {
                 height: 1536,
                 chunks_x: 32,
                 chunks_y: 24,
+                factions: vec![],
             },
             ServerMessage::ChunkData(vec![1, 2, 3, 4]),
             ServerMessage::MoveResult {
@@ -405,6 +520,13 @@ mod tests {
                 tile_data: vec![9; 7],
             },
             ServerMessage::EntityData(b"[]".to_vec()),
+            ServerMessage::CityCaptureResult {
+                entity_id: 7,
+                result: 0,
+                hp: 800,
+                garrison: 50,
+                owner: 2,
+            },
             ServerMessage::Pong {
                 timestamp: 0xDEAD_BEEF,
             },
@@ -428,6 +550,11 @@ mod tests {
                 target_y: 200,
             },
             ClientMessage::Occupy { x: 5, y: 6 },
+            ClientMessage::AttackCity {
+                x: 100,
+                y: 200,
+                attack_power: 3000,
+            },
             ClientMessage::Ping {
                 timestamp: 123_456_789,
             },
@@ -500,6 +627,47 @@ mod tests {
         assert_eq!(u16::from_le_bytes([p[7], p[8]]), 3);
     }
 
+    /// M7: AttackCity payload 布局(x u16 LE, y u16 LE, attack_power u32 LE)。
+    #[test]
+    fn attack_city_payload_layout() {
+        let bytes = encode_client_message(&ClientMessage::AttackCity {
+            x: 100,
+            y: 200,
+            attack_power: 3000,
+        })
+        .expect("encode");
+        let (frames, _) = parse_frames(&bytes);
+        assert_eq!(frames[0].0, MSG_ATTACK_CITY);
+        let p = frames[0].1;
+        assert_eq!(p.len(), 8);
+        assert_eq!(u16::from_le_bytes([p[0], p[1]]), 100);
+        assert_eq!(u16::from_le_bytes([p[2], p[3]]), 200);
+        assert_eq!(u32::from_le_bytes([p[4], p[5], p[6], p[7]]), 3000);
+    }
+
+    /// M7: CityCaptureResult payload 布局(entity_id u32, result u8, hp u32,
+    /// garrison u32, owner u16,共 15 字节)。
+    #[test]
+    fn city_capture_result_payload_layout() {
+        let bytes = encode_server_message(&ServerMessage::CityCaptureResult {
+            entity_id: 7,
+            result: 3,
+            hp: 300,
+            garrison: 0,
+            owner: 2,
+        })
+        .expect("encode");
+        let (frames, _) = parse_frames(&bytes);
+        assert_eq!(frames[0].0, MSG_CITY_CAPTURE_RESULT);
+        let p = frames[0].1;
+        assert_eq!(p.len(), 15);
+        assert_eq!(u32::from_le_bytes([p[0], p[1], p[2], p[3]]), 7);
+        assert_eq!(p[4], 3);
+        assert_eq!(u32::from_le_bytes([p[5], p[6], p[7], p[8]]), 300);
+        assert_eq!(u32::from_le_bytes([p[9], p[10], p[11], p[12]]), 0);
+        assert_eq!(u16::from_le_bytes([p[13], p[14]]), 2);
+    }
+
     async fn setup() -> (tempfile::TempDir, Arc<RwLock<GameState>>, Arc<ChunkCache>) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let cache = Arc::new(build_runtime(tmp.path(), 1, 1, &[]));
@@ -520,7 +688,8 @@ mod tests {
                 width: 64,
                 height: 64,
                 chunks_x: 1,
-                chunks_y: 1
+                chunks_y: 1,
+                factions: vec![],
             }
         );
         assert_eq!(state.read().await.players[&7].connection_id, Some(100));
